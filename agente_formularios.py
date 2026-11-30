@@ -551,9 +551,11 @@ def validar_edicion(cursor, empresa_id, cruda):
     propuesta['formulario_id'] = formulario_id
     propuesta['nombre_actual'] = actual['nombre']
     propuesta['quitados']      = quitados
-    propuesta['agregados']     = sum(1 for c in propuesta['campos']
-                                     if c['accion'] == 'crear'
-                                     or c.get('id') not in antes)
+    for campo in propuesta['campos']:
+        campo['nuevo_en_formulario'] = (campo['accion'] == 'crear'
+                                        or campo.get('id') not in antes)
+    propuesta['agregados'] = sum(1 for c in propuesta['campos']
+                                 if c['nuevo_en_formulario'])
 
     for campo in quitados:
         n = campo['registros_afectados']

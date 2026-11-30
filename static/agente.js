@@ -55,25 +55,47 @@
         var div = document.createElement('div');
         div.className = 'ag-propuesta';
 
-        // Una propuesta de campos sueltos no tiene nombre de formulario
-        // y su encabezado y su botón dicen otra cosa.
         var soloCampos = propuesta.tipo === 'campos';
+        var esEdicion  = propuesta.tipo === 'editar_formulario';
+
+        function fila(etiqueta, clase, nombre, tipo, extra) {
+            return '<div class="ag-campo">' +
+                     '<span class="ag-tag ' + clase + '">' + etiqueta + '</span>' +
+                     '<span>' + esc(nombre) + '</span>' +
+                     '<span class="ag-tipo">' +
+                        esc(extra || NOMBRE_TIPO[tipo] || tipo) + '</span>' +
+                   '</div>';
+        }
 
         var campos = (propuesta.campos || []).map(function (c) {
             var nuevo = c.accion === 'crear';
-            // En campos sueltos, lo que ya existe no se va a crear:
-            // se muestra para que el usuario sepa por qué no está.
-            var etiqueta = nuevo ? 'nuevo'
-                                 : (soloCampos ? 'ya la tienes' : 'ya existe');
-            return '<div class="ag-campo">' +
-                     '<span class="ag-tag ' + (nuevo ? 'nuevo' : 'reuso') + '">' +
-                        etiqueta + '</span>' +
-                     '<span>' + esc(c.nombre) +
-                        (!soloCampos && c.requerido ? ' *' : '') + '</span>' +
-                     '<span class="ag-tipo">' +
-                        esc(NOMBRE_TIPO[c.tipo] || c.tipo) + '</span>' +
-                   '</div>';
+            var etiqueta, clase;
+
+            if (esEdicion) {
+                etiqueta = c.nuevo_en_formulario ? 'se agrega' : 'se conserva';
+                clase    = c.nuevo_en_formulario ? 'nuevo' : 'conserva';
+            } else if (soloCampos) {
+                etiqueta = nuevo ? 'nuevo' : 'ya la tienes';
+                clase    = nuevo ? 'nuevo' : 'reuso';
+            } else {
+                etiqueta = nuevo ? 'nuevo' : 'ya existe';
+                clase    = nuevo ? 'nuevo' : 'reuso';
+            }
+
+            var nombre = esc(c.nombre) +
+                         (!soloCampos && c.requerido ? ' *' : '');
+            return fila(etiqueta, clase, nombre, c.tipo);
         }).join('');
+
+        // Los campos que salen van aparte y al final: son lo que el
+        // usuario más necesita revisar antes de confirmar.
+        if (esEdicion && (propuesta.quitados || []).length) {
+            campos += propuesta.quitados.map(function (c) {
+                var n = c.registros_afectados;
+                return fila('se quita', 'quita', c.nombre, c.tipo,
+                            n ? n + ' registro(s) con datos' : 'sin datos');
+            }).join('');
+        }
 
         var bloqueAvisos = (avisos && avisos.length)
             ? '<div class="ag-avisos">' +
@@ -90,6 +112,18 @@
                           : '');
             textoBoton = propuesta.nuevos === 1
                 ? 'Crear el campo' : 'Crear los campos';
+        } else if (esEdicion) {
+            titulo = esc(propuesta.nombre);
+            if (propuesta.nombre_actual &&
+                propuesta.nombre_actual !== propuesta.nombre) {
+                titulo += ' <span class="ag-antes">antes: ' +
+                          esc(propuesta.nombre_actual) + '</span>';
+            }
+            var quitados = (propuesta.quitados || []).length;
+            resumen = (propuesta.campos || []).length + ' campos al final · ' +
+                      propuesta.agregados + ' se agregan · ' +
+                      quitados + ' se quitan';
+            textoBoton = 'Guardar cambios';
         } else {
             titulo  = esc(propuesta.nombre);
             resumen = (propuesta.campos || []).length + ' campos · ' +
@@ -106,7 +140,9 @@
             '<button class="ag-crear">' + textoBoton + '</button>';
 
         div.querySelector('.ag-crear')
-           .addEventListener('click', function () { crear(mensajeId, this); });
+           .addEventListener('click', function () {
+               crear(mensajeId, this, esEdicion);
+           });
 
         caja.appendChild(div);
         alFinal();
@@ -176,9 +212,9 @@
         }
     }
 
-    async function crear(mensajeId, boton) {
+    async function crear(mensajeId, boton, esEdicion) {
         boton.disabled = true;
-        boton.textContent = 'Creando…';
+        boton.textContent = esEdicion ? 'Guardando…' : 'Creando…';
         try {
             var res = await fetch('/api/agente/crear', {
                 method:  'POST',
@@ -198,10 +234,14 @@
             var seccion    = soloCampos ? 'campos' : 'formularios';
             var recargar   = soloCampos ? 'cargarCampos' : 'cargarFormularios';
 
-            boton.textContent = soloCampos ? 'Campos creados' : 'Formulario creado';
+            boton.textContent = soloCampos ? 'Campos creados'
+                              : esEdicion  ? 'Cambios guardados'
+                                           : 'Formulario creado';
             pintarMensaje('asistente', soloCampos
                 ? 'Listos. Te los muestro en Gestión de Campos.'
-                : 'Listo. Lo abro en el constructor para que lo revises.');
+                : esEdicion
+                    ? 'Guardado. Te llevo al formulario para que lo revises.'
+                    : 'Listo. Lo abro en el constructor para que lo revises.');
 
             setTimeout(function () {
                 // Si ya estamos en Configuración, cambiar sólo el ancla no
