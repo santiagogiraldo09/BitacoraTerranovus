@@ -627,3 +627,21 @@ button { font-family: inherit; cursor: pointer; }
     background: var(--naranja-light, rgba(255,175,51,0.12));
     border-color: var(--naranja, #FFAF33);
 }
+
+/* Registros creados por una integración, no por una persona */
+.registro-avatar.avatar-api {
+    background: #e0e7ff;
+    color: #4338ca;
+    font-size: 11px;
+}
+.tag-api {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .03em;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 9px;
+    background: #e0e7ff;
+    color: #4338ca;
+    margin-left: 6px;
+}

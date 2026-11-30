@@ -4563,10 +4563,12 @@ def api_registros_proyecto(project_id):
                     rf.respuestas,
                     rf.created_at,
                     u.name,
-                    u.apellido
+                    u.apellido,
+                    k.nombre AS integracion
                 FROM respuestas_formulario rf
                 INNER JOIN formularios f ON f.id = rf.formulario_id
                 LEFT JOIN usuario u ON u.user_id = rf.user_id
+                LEFT JOIN api_keys k ON k.id = rf.api_key_id
                 WHERE rf.id_proyecto = %s
                 AND f.empresa_id = %s
                 AND EXISTS (
@@ -4617,7 +4619,11 @@ def api_registros_proyecto(project_id):
                             .astimezone(pytz.timezone('America/Bogota'))
                             .isoformat()
                     ) if r[4] else None,
-                    'autor':             f"{r[5] or ''} {r[6] or ''}".strip() or 'Usuario'
+                    'autor':             f"{r[5] or ''} {r[6] or ''}".strip() or 'Usuario',
+                    # Cuando viene de una integración, el 'autor' es el
+                    # administrador dueño de la clave y sería engañoso
+                    # mostrarlo solo: lo que importa es qué lo escribió.
+                    'integracion':       r[7]
                 })
 
             return jsonify({'registros': registros})

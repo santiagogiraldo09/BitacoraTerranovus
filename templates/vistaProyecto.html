@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ proyecto.nombre }} — Bitácora IAC</title>
     <link rel="icon" href="{{ url_for('static', filename='logo.png') }}" type="image/x-icon">
-    <link rel="stylesheet" href="{{ url_for('static', filename='vistaProyecto.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vistaProyecto.css') }}?v=2">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Sora:wght@600;700&display=swap" rel="stylesheet">
@@ -220,6 +220,16 @@
             registros.forEach(r => {
                 const hora = new Date(r.created_at).toLocaleTimeString('es-CO', {hour: '2-digit', minute: '2-digit'});
                 const iniciales = (r.autor || '?').split(' ').map(s => s[0]).join('').slice(0,2).toUpperCase();
+
+                // Un registro escrito por una integración no debe parecer
+                // escrito por una persona: en una bitácora que sirve de
+                // evidencia esa diferencia es justo lo que hay que ver.
+                const firma = r.integracion
+                    ? `<span class="registro-avatar avatar-api"><i class="fas fa-plug"></i></span>
+                       <span class="registro-autor-nombre">${r.integracion}</span>
+                       <span class="tag-api">vía API</span>`
+                    : `<span class="registro-avatar">${iniciales}</span>
+                       <span class="registro-autor-nombre">${r.autor}</span>`;
                 html += `
                     <div class="registro-card" onclick="abrirRegistro(${r.id}, ${r.formulario_id})">
                         <div class="registro-card-top">
@@ -230,10 +240,7 @@
                         </div>
                         <p class="registro-preview">"${r.preview || 'Sin contenido visible'}"</p>
                         <div class="registro-card-footer">
-                            <div class="registro-autor">
-                                <span class="registro-avatar">${iniciales}</span>
-                                <span class="registro-autor-nombre">${r.autor}</span>
-                            </div>
+                            <div class="registro-autor">${firma}</div>
                         </div>
                     </div>`;
             });
