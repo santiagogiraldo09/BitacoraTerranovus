@@ -9,6 +9,7 @@ el administrador la confirma y ahí sí se crea todo, en una operación.
 """
 
 import json
+import unicodedata
 
 from flask import Blueprint, jsonify, request, session
 
@@ -22,6 +23,29 @@ TIPOS_PERMITIDOS = {
 }
 
 TIPOS_CON_OPCIONES = {'seleccion', 'seleccion_unica'}
+
+def _clave_nombre(texto):
+    """Nombre en minúsculas y sin acentos, para comparar.
+
+    Sin esto «Observación» y «Observaciones» son cadenas distintas y el
+    duplicado se cuela por debajo de la verificación.
+    """
+    s = unicodedata.normalize('NFD', str(texto or '').strip().lower())
+    return ''.join(c for c in s if unicodedata.category(c) != 'Mn')
+
+
+def _raiz(texto):
+    """Quita el plural, para que «Observaciones» y «Observación» coincidan.
+
+    Es tosco a propósito: no vale la pena un lematizador aquí. Puede dar
+    algún falso positivo, pero el usuario ve en la propuesta que el campo
+    se reutilizó y puede rechazarla.
+    """
+    s = _clave_nombre(texto)
+    for sufijo in ('es', 's'):
+        if len(s) > 4 and s.endswith(sufijo):
+            return s[:-len(sufijo)]
+    return s
 
 MODELO = 'gpt-4o'
 MAX_VUELTAS = 4          # tope de idas y vueltas con herramientas
@@ -40,13 +64,16 @@ que sí puedes hacer.
 
 CÓMO TRABAJAS
 
-1. Antes de proponer nada, usa `buscar_campos` para ver qué campos ya existen \
-en la empresa. Hazlo siempre, con varios términos a la vez.
+1. Al final de estas instrucciones está la lista de los campos que la empresa \
+ya tiene. Léela antes de proponer nada. Si en vez de la lista aparece un aviso \
+de que son demasiados, usa `buscar_campos` con varios términos.
 
-2. Reutiliza. Si ya existe un campo equivalente, úsalo aunque el nombre no \
-sea idéntico: «Observaciones» sirve para lo que el usuario llamó «Notas» o \
-«Comentarios». Crear duplicados ensucia la configuración de la empresa y \
-rompe sus tableros, porque el mismo dato queda repartido en campos distintos.
+2. Reutiliza. Si en esa lista hay un campo equivalente, úsalo aunque el nombre \
+no sea idéntico: «Observaciones» sirve para lo que el usuario llamó «Notas» o \
+«Comentarios». Crear duplicados ensucia la configuración de la empresa y rompe \
+sus tableros, porque el mismo dato queda repartido en campos distintos. Ante la \
+duda, reutiliza: corregir un campo de más cuesta mucho más que ajustar uno \
+reutilizado.
 
 3. Crea un campo nuevo sólo cuando de verdad no exista algo equivalente.
 
@@ -220,7 +247,8 @@ def validar_propuesta(cursor, empresa_id, cruda):
     """, (empresa_id,))
     existentes = cursor.fetchall()
     por_id     = {c[0]: (c[1], c[2]) for c in existentes}
-    por_nombre = {(c[1] or '').strip().lower(): (c[0], c[2]) for c in existentes}
+    por_nombre = {_clave_nombre(c[1]): (c[0], c[2]) for c in existentes}
+    por_raiz   = {_raiz(c[1]): (c[0], c[2], c[1]) for c in existentes}
 
     campos = []
     vistos_id = set()
@@ -257,7 +285,7 @@ def validar_propuesta(cursor, empresa_id, cruda):
             avisos.append(f'Se descartó «{nom}»: el tipo «{tipo}» no existe en Bitácora.')
             continue
 
-        clave = nom.lower()
+        clave = _clave_nombre(nom)
 
         # Red de seguridad contra la duplicación: si el modelo propuso
         # crear algo que ya existe con el mismo nombre, se reusa. Es el
@@ -270,6 +298,21 @@ def validar_propuesta(cursor, empresa_id, cruda):
                                'nombre': nom, 'tipo': tipo_existente,
                                'requerido': requerido})
                 avisos.append(f'«{nom}» ya existía: se reutilizó en vez de crearlo.')
+            continue
+
+        # Último filtro: singular contra plural, acentos aparte.
+        raiz = _raiz(nom)
+        if raiz in por_raiz:
+            cid, tipo_existente, nombre_existente = por_raiz[raiz]
+            if cid not in vistos_id:
+                vistos_id.add(cid)
+                campos.append({'accion': 'reusar', 'id': cid,
+                               'nombre': nombre_existente,
+                               'tipo': tipo_existente,
+                               'requerido': requerido})
+                avisos.append(f'Se reutilizó «{nombre_existente}» en lugar de '
+                              f'crear «{nom}»: parecen el mismo campo. Si no '
+                              f'lo son, crea el tuyo desde Gestión de Campos.')
             continue
 
         if clave in vistos_nombre:
@@ -302,6 +345,39 @@ def validar_propuesta(cursor, empresa_id, cruda):
     return propuesta, avisos
 
 
+# Por encima de este número, la lista completa saldría cara en tokens y
+# el modelo vuelve a depender de buscar_campos.
+MAX_CATALOGO = 200
+
+
+def _catalogo(cursor, empresa_id):
+    """Lista de los campos que la empresa ya tiene, para el prompt.
+
+    Mostrársela entera es más confiable que pedirle que busque: una
+    búsqueda por subcadena no encuentra sinónimos, y el modelo tenía que
+    adivinar con qué palabra buscar. Viendo la lista reconoce solo que
+    «Observaciones» es lo que el usuario llamó «notas».
+    """
+    cursor.execute("""
+        SELECT id, nombre, tipo FROM campos_globales
+        WHERE empresa_id = %s AND objeto = 'formulario'
+        ORDER BY nombre
+        LIMIT %s
+    """, (empresa_id, MAX_CATALOGO + 1))
+    filas = cursor.fetchall()
+
+    if not filas:
+        return ('\n\nLa empresa todavía no tiene campos: todos los que '
+                'propongas serán nuevos.')
+
+    if len(filas) > MAX_CATALOGO:
+        return ('\n\nLa empresa tiene demasiados campos para listarlos aquí. '
+                'Usa `buscar_campos` con varios términos antes de proponer.')
+
+    lineas = '\n'.join(f'{f[0]} · {f[1]} ({f[2]})' for f in filas)
+    return ('\n\nCAMPOS QUE LA EMPRESA YA TIENE — reutiliza de aquí siempre '
+            'que haya algo equivalente:\n' + lineas)
+
 # ──────────────────────────── Conversación ────────────────────────────
 
 def responder(cursor, empresa_id, historial):
@@ -312,7 +388,8 @@ def responder(cursor, empresa_id, historial):
     """
     from app import openai_client
 
-    mensajes = [{'role': 'system', 'content': INSTRUCCIONES}]
+    mensajes = [{'role': 'system',
+                 'content': INSTRUCCIONES + _catalogo(cursor, empresa_id)}]
     mensajes += historial[-MAX_HISTORIAL:]
 
     for _ in range(MAX_VUELTAS):
