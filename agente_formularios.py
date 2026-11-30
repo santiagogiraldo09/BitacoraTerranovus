@@ -56,8 +56,10 @@ MAX_HISTORIAL = 20       # mensajes que se le pasan al modelo
 INSTRUCCIONES = """Eres el asistente de formularios de Bitácora Digital, una \
 aplicación donde se registra lo que pasa en obras y plantas de producción.
 
-Haces dos cosas: armar formularios, y crear campos globales sueltos cuando el \
-administrador quiere dejarlos listos antes de usarlos en algún formulario. No \
+Haces tres cosas: armar formularios nuevos, crear campos globales sueltos, y \
+modificar formularios que ya existen. No creas ni cambias registros, no \
+consultas datos y no modificas la definición de un campo global: para eso el \
+administrador tiene Gestión de Campos. No \
 consultas registros, no generas informes y no respondes preguntas sobre los \
 datos de la empresa. Si te piden algo de eso, dilo en una frase y ofrece lo \
 que sí puedes hacer.
@@ -82,6 +84,15 @@ el formulario en texto: entrégalo por la herramienta.
 
 5. Si te piden campos sueltos, sin formulario, usa `proponer_campos`. Busca \
 primero igual que siempre: si alguno ya existe, dilo en vez de duplicarlo.
+
+6. Si te piden cambiar un formulario que ya existe, primero usa \
+`ver_formulario` para saber cómo está hoy, y después `proponer_edicion` con la \
+lista COMPLETA de campos como debe quedar: los que se conservan, los que se \
+agregan, en el orden final. No entregues sólo los cambios.
+
+7. Quitar un campo de un formulario no borra lo ya registrado, pero lo vuelve \
+invisible. Quita sólo lo que te pidan quitar explícitamente; ante la duda, \
+déjalo y pregunta.
 
 CRITERIO
 
@@ -184,7 +195,62 @@ HERRAMIENTAS = [
             },
         },
     },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'ver_formulario',
+            'description': ('Muestra cómo está hoy un formulario: sus campos, '
+                            'en orden, y cuáles son obligatorios. Úsala antes '
+                            'de proponer cualquier cambio.'),
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'formulario_id': {'type': 'integer'},
+                },
+                'required': ['formulario_id'],
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'proponer_edicion',
+            'description': ('Entrega cómo debe quedar un formulario existente. '
+                            'La lista de campos debe ser COMPLETA y en el '
+                            'orden final, no sólo los cambios.'),
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'formulario_id': {'type': 'integer'},
+                    'nombre':        {'type': 'string',
+                                      'description': 'Sólo si cambia'},
+                    'descripcion':   {'type': 'string',
+                                      'description': 'Sólo si cambia'},
+                    'campos': {
+                        'type': 'array',
+                        'items': {
+                            'type': 'object',
+                            'properties': {
+                                'accion': {'type': 'string',
+                                           'enum': ['reusar', 'crear']},
+                                'id':     {'type': 'integer'},
+                                'nombre': {'type': 'string'},
+                                'tipo':   {'type': 'string',
+                                           'enum': sorted(TIPOS_PERMITIDOS)},
+                                'opciones': {'type': 'array',
+                                             'items': {'type': 'string'}},
+                                'requerido': {'type': 'boolean'},
+                            },
+                            'required': ['accion'],
+                        },
+                    },
+                },
+                'required': ['formulario_id', 'campos'],
+            },
+        },
+    },
 ]
+
 
 
 # ──────────────────────────── Herramientas ────────────────────────────
@@ -351,13 +417,15 @@ MAX_CATALOGO = 200
 
 
 def _catalogo(cursor, empresa_id):
-    """Lista de los campos que la empresa ya tiene, para el prompt.
+    """Campos y formularios que la empresa ya tiene, para el prompt.
 
-    Mostrársela entera es más confiable que pedirle que busque: una
+    Mostrárselos enteros es más confiable que pedirle que busque: una
     búsqueda por subcadena no encuentra sinónimos, y el modelo tenía que
-    adivinar con qué palabra buscar. Viendo la lista reconoce solo que
-    «Observaciones» es lo que el usuario llamó «notas».
+    adivinar con qué palabra buscar.
     """
+    partes = []
+
+    # ── Campos ──
     cursor.execute("""
         SELECT id, nombre, tipo FROM campos_globales
         WHERE empresa_id = %s AND objeto = 'formulario'
@@ -367,16 +435,137 @@ def _catalogo(cursor, empresa_id):
     filas = cursor.fetchall()
 
     if not filas:
-        return ('\n\nLa empresa todavía no tiene campos: todos los que '
-                'propongas serán nuevos.')
+        partes.append('\n\nLa empresa todavía no tiene campos: todos los '
+                      'que propongas serán nuevos.')
+    elif len(filas) > MAX_CATALOGO:
+        partes.append('\n\nLa empresa tiene demasiados campos para listarlos '
+                      'aquí. Usa `buscar_campos` antes de proponer.')
+    else:
+        lineas = '\n'.join(f'{f[0]} · {f[1]} ({f[2]})' for f in filas)
+        partes.append('\n\nCAMPOS QUE LA EMPRESA YA TIENE — reutiliza de aquí '
+                      'siempre que haya algo equivalente:\n' + lineas)
 
-    if len(filas) > MAX_CATALOGO:
-        return ('\n\nLa empresa tiene demasiados campos para listarlos aquí. '
-                'Usa `buscar_campos` con varios términos antes de proponer.')
+    # ── Formularios ──
+    # Los de Synchro quedan fuera: sus campos los controla la integración
+    # y editarlos desde aquí rompería la correspondencia con Bentley.
+    cursor.execute("""
+        SELECT f.id, f.nombre
+        FROM formularios f
+        WHERE f.empresa_id = %s
+          AND NOT EXISTS (
+              SELECT 1 FROM synchro_formularios s
+              WHERE s.formulario_id = f.id
+          )
+        ORDER BY f.nombre
+        LIMIT %s
+    """, (empresa_id, MAX_CATALOGO))
+    forms = cursor.fetchall()
 
-    lineas = '\n'.join(f'{f[0]} · {f[1]} ({f[2]})' for f in filas)
-    return ('\n\nCAMPOS QUE LA EMPRESA YA TIENE — reutiliza de aquí siempre '
-            'que haya algo equivalente:\n' + lineas)
+    if forms:
+        lineas = '\n'.join(f'{f[0]} · {f[1]}' for f in forms)
+        partes.append('\n\nFORMULARIOS QUE SE PUEDEN EDITAR:\n' + lineas)
+
+    return ''.join(partes)
+
+
+def ver_formulario(cursor, empresa_id, formulario_id):
+    """Cómo está hoy un formulario. Sólo los que se pueden editar."""
+    cursor.execute("""
+        SELECT f.nombre, f.descripcion, f.campos
+        FROM formularios f
+        WHERE f.id = %s AND f.empresa_id = %s
+          AND NOT EXISTS (
+              SELECT 1 FROM synchro_formularios s
+              WHERE s.formulario_id = f.id
+          )
+    """, (formulario_id, empresa_id))
+    fila = cursor.fetchone()
+    if not fila:
+        return {'error': 'Ese formulario no existe, no es de tu empresa, o '
+                         'viene de Synchro y no se puede editar aquí.'}
+
+    referencias = fila[2] or []
+    ids = [r['id'] for r in referencias
+           if isinstance(r, dict) and 'id' in r and 'tipo' not in r]
+
+    campos = []
+    if ids:
+        cursor.execute("""
+            SELECT id, nombre, tipo FROM campos_globales
+            WHERE id = ANY(%s) AND empresa_id = %s
+        """, (ids, empresa_id))
+        definiciones = {c[0]: c for c in cursor.fetchall()}
+        requeridos = {r['id']: bool(r.get('requerido'))
+                      for r in referencias
+                      if isinstance(r, dict) and 'id' in r}
+        # Se recorre 'ids' para conservar el orden del formulario.
+        for cid in ids:
+            d = definiciones.get(cid)
+            if d:
+                campos.append({'id': d[0], 'nombre': d[1], 'tipo': d[2],
+                               'requerido': requeridos.get(cid, False)})
+
+    return {'formulario_id': formulario_id, 'nombre': fila[0],
+            'descripcion': fila[1], 'campos': campos}
+
+
+def validar_edicion(cursor, empresa_id, cruda):
+    """Verifica una edición y calcula qué cambia.
+
+    Devuelve (propuesta, avisos). La propuesta trae el estado final más
+    el detalle de qué se agrega y qué se quita, que es lo que el usuario
+    necesita ver antes de confirmar.
+    """
+    try:
+        formulario_id = int(cruda.get('formulario_id'))
+    except (TypeError, ValueError):
+        raise ValueError('Falta el formulario a editar.')
+
+    actual = ver_formulario(cursor, empresa_id, formulario_id)
+    if 'error' in actual:
+        raise ValueError(actual['error'])
+
+    propuesta, avisos = validar_propuesta(cursor, empresa_id, {
+        'nombre':      (cruda.get('nombre') or actual['nombre']),
+        'descripcion': (cruda.get('descripcion') if cruda.get('descripcion')
+                        is not None else actual['descripcion']),
+        'campos':      cruda.get('campos'),
+    })
+
+    antes   = {c['id'] for c in actual['campos']}
+    despues = {c['id'] for c in propuesta['campos'] if c['accion'] == 'reusar'}
+
+    quitados_ids = antes - despues
+    quitados = [c for c in actual['campos'] if c['id'] in quitados_ids]
+
+    # Cuántos registros perderían de vista cada campo que se quita. Es la
+    # información que convierte una acción peligrosa en una informada.
+    for campo in quitados:
+        cursor.execute("""
+            SELECT count(*) FROM respuestas_formulario
+            WHERE formulario_id = %s AND respuestas ? %s
+        """, (formulario_id, str(campo['id'])))
+        campo['registros_afectados'] = cursor.fetchone()[0]
+
+    propuesta['tipo']          = 'editar_formulario'
+    propuesta['formulario_id'] = formulario_id
+    propuesta['nombre_actual'] = actual['nombre']
+    propuesta['quitados']      = quitados
+    propuesta['agregados']     = sum(1 for c in propuesta['campos']
+                                     if c['accion'] == 'crear'
+                                     or c.get('id') not in antes)
+
+    for campo in quitados:
+        n = campo['registros_afectados']
+        if n:
+            avisos.append(f'Al quitar «{campo["nombre"]}», los datos ya '
+                          f'registrados en {n} registro(s) dejan de verse. '
+                          f'No se borran.')
+        else:
+            avisos.append(f'Se quita «{campo["nombre"]}».')
+
+    return propuesta, avisos
+
 
 # ──────────────────────────── Conversación ────────────────────────────
 
@@ -454,6 +643,32 @@ def responder(cursor, empresa_id, historial):
                          f'{propuesta["nuevos"]} nuevos.')
                 return texto, propuesta, avisos
 
+            elif nombre == 'ver_formulario':
+                mensajes.append({
+                    'role': 'tool',
+                    'tool_call_id': llamada.id,
+                    'content': json.dumps(
+                        ver_formulario(cursor, empresa_id,
+                                       args.get('formulario_id')),
+                        ensure_ascii=False),
+                })
+
+            elif nombre == 'proponer_edicion':
+                try:
+                    propuesta, avisos = validar_edicion(cursor, empresa_id, args)
+                except ValueError as e:
+                    mensajes.append({
+                        'role': 'tool',
+                        'tool_call_id': llamada.id,
+                        'content': json.dumps({'error': str(e)},
+                                              ensure_ascii=False),
+                    })
+                    continue
+
+                texto = (f'Te propongo dejar «{propuesta["nombre"]}» con '
+                         f'{len(propuesta["campos"])} campos.')
+                return texto, propuesta, avisos
+
             elif nombre == 'proponer_campos':
                 # Se reusa la misma validación con un nombre de relleno:
                 # las reglas de tipos y de duplicados son idénticas.
@@ -521,6 +736,51 @@ def crear_desde_propuesta(cursor, empresa_id, user_id, propuesta):
         if not creados:
             raise ValueError('No quedó ningún campo nuevo por crear.')
         return {'tipo': 'campos', 'creados': creados}
+
+    # Edición de un formulario existente.
+    if propuesta.get('tipo') == 'editar_formulario':
+        formulario_id = propuesta['formulario_id']
+
+        # Se revalida que siga siendo editable: entre la propuesta y la
+        # confirmación alguien pudo vincularlo a Synchro o borrarlo.
+        cursor.execute("""
+            SELECT 1 FROM formularios f
+            WHERE f.id = %s AND f.empresa_id = %s
+              AND NOT EXISTS (
+                  SELECT 1 FROM synchro_formularios s
+                  WHERE s.formulario_id = f.id
+              )
+        """, (formulario_id, empresa_id))
+        if not cursor.fetchone():
+            raise ValueError('Ese formulario ya no se puede editar.')
+
+        referencias = []
+        for campo in propuesta.get('campos', []):
+            if campo['accion'] == 'reusar':
+                referencias.append({'id': campo['id'],
+                                    'requerido': bool(campo.get('requerido'))})
+                continue
+            cursor.execute("""
+                INSERT INTO campos_globales
+                    (empresa_id, nombre, tipo, objeto, opciones, configuracion)
+                VALUES (%s, %s, %s, 'formulario', %s::jsonb, '{}'::jsonb)
+                RETURNING id
+            """, (empresa_id, campo['nombre'], campo['tipo'],
+                  json.dumps(campo.get('opciones') or [])))
+            referencias.append({'id': cursor.fetchone()[0],
+                                'requerido': bool(campo.get('requerido'))})
+
+        if not referencias:
+            raise ValueError('El formulario quedaría sin campos.')
+
+        cursor.execute("""
+            UPDATE formularios
+            SET nombre = %s, descripcion = %s, campos = %s::jsonb
+            WHERE id = %s AND empresa_id = %s
+        """, (propuesta['nombre'], propuesta.get('descripcion') or '',
+              json.dumps(referencias), formulario_id, empresa_id))
+
+        return {'tipo': 'formulario', 'formulario_id': formulario_id}
 
     referencias = []
 
