@@ -57,6 +57,64 @@
 
         var soloCampos = propuesta.tipo === 'campos';
         var esEdicion  = propuesta.tipo === 'editar_formulario';
+        var esCampo    = propuesta.tipo === 'editar_campo';
+
+        // Un cambio de campo global se pinta distinto: no es una lista de
+        // campos, es un campo con su alcance.
+        if (esCampo) {
+            var cambioNombre = propuesta.nombre !== propuesta.nombre_actual
+                ? '<div class="ag-campo"><span class="ag-tag nuevo">nombre</span>' +
+                  '<span>' + esc(propuesta.nombre_actual) + ' → ' +
+                  esc(propuesta.nombre) + '</span></div>'
+                : '';
+
+            var opcionesQuitadas = (propuesta.opciones_quitadas || [])
+                .map(function (o) {
+                    return '<div class="ag-campo">' +
+                             '<span class="ag-tag quita">sale</span>' +
+                             '<span>' + esc(o.opcion) + '</span>' +
+                             '<span class="ag-tipo">' +
+                                (o.registros ? o.registros + ' registro(s)'
+                                             : 'sin uso') + '</span>' +
+                           '</div>';
+                }).join('');
+
+            var antesOpc = propuesta.opciones_actuales || [];
+            var opcionesNuevas = (propuesta.opciones || [])
+                .filter(function (o) { return antesOpc.indexOf(o) === -1; })
+                .map(function (o) {
+                    return '<div class="ag-campo">' +
+                             '<span class="ag-tag nuevo">entra</span>' +
+                             '<span>' + esc(o) + '</span></div>';
+                }).join('');
+
+            div.innerHTML =
+                '<h5>' + esc(propuesta.nombre_actual) + '</h5>' +
+                '<div class="ag-resumen">' +
+                    esc(NOMBRE_TIPO[propuesta.tipo_campo] || propuesta.tipo_campo) +
+                    ' · lo usan ' + propuesta.formularios_que_lo_usan +
+                    ' formulario(s) · ' + propuesta.registros_con_datos +
+                    ' registro(s) con datos</div>' +
+                '<div class="ag-campos">' +
+                    (cambioNombre + opcionesNuevas + opcionesQuitadas ||
+                     '<div class="ag-campo"><span>Sin cambios.</span></div>') +
+                '</div>' +
+                ((avisos && avisos.length)
+                    ? '<div class="ag-avisos">' + avisos.map(function (a) {
+                          return '<div>' + esc(a) + '</div>'; }).join('') +
+                      '</div>'
+                    : '') +
+                '<button class="ag-crear">Guardar cambio</button>';
+
+            div.querySelector('.ag-crear')
+               .addEventListener('click', function () {
+                   crear(mensajeId, this, true);
+               });
+
+            caja.appendChild(div);
+            alFinal();
+            return;
+        }
 
         function fila(etiqueta, clase, nombre, tipo, extra) {
             return '<div class="ag-campo">' +
@@ -230,10 +288,11 @@
                 return;
             }
 
+            var aCampos  = data.tipo === 'campos' || data.tipo === 'campo';
+            var seccion  = aCampos ? 'campos' : 'formularios';
+            var recargar = aCampos ? 'cargarCampos' : 'cargarFormularios';
             var soloCampos = data.tipo === 'campos';
-            var seccion    = soloCampos ? 'campos' : 'formularios';
-            var recargar   = soloCampos ? 'cargarCampos' : 'cargarFormularios';
-
+            
             boton.textContent = soloCampos ? 'Campos creados'
                               : esEdicion  ? 'Cambios guardados'
                                            : 'Formulario creado';

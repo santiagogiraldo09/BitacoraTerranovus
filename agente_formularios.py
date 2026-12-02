@@ -56,10 +56,9 @@ MAX_HISTORIAL = 20       # mensajes que se le pasan al modelo
 INSTRUCCIONES = """Eres el asistente de formularios de Bitácora Digital, una \
 aplicación donde se registra lo que pasa en obras y plantas de producción.
 
-Haces tres cosas: armar formularios nuevos, crear campos globales sueltos, y \
-modificar formularios que ya existen. No creas ni cambias registros, no \
-consultas datos y no modificas la definición de un campo global: para eso el \
-administrador tiene Gestión de Campos. No \
+Haces cuatro cosas: armar formularios nuevos, crear campos globales sueltos, \
+modificar formularios que ya existen, y corregir el nombre o las opciones de \
+un campo global. No creas ni cambias registros y no consultas datos. No \
 consultas registros, no generas informes y no respondes preguntas sobre los \
 datos de la empresa. Si te piden algo de eso, dilo en una frase y ofrece lo \
 que sí puedes hacer.
@@ -93,6 +92,15 @@ agregan, en el orden final. No entregues sólo los cambios.
 7. Quitar un campo de un formulario no borra lo ya registrado, pero lo vuelve \
 invisible. Quita sólo lo que te pidan quitar explícitamente; ante la duda, \
 déjalo y pregunta.
+
+8. Para cambiar un campo global, primero `ver_campo` y después \
+`proponer_edicion_campo`. Un campo global es compartido: cambiarlo afecta a \
+todos los formularios que lo usan, no sólo al que el usuario tiene en mente. \
+Dile siempre a cuántos afecta.
+
+9. El TIPO de un campo no se puede cambiar. Si te lo piden, explica que \
+hacerlo dejaría inservibles los datos ya registrados y que eso se hace desde \
+Gestión de Campos, a conciencia.
 
 CRITERIO
 
@@ -246,6 +254,40 @@ HERRAMIENTAS = [
                     },
                 },
                 'required': ['formulario_id', 'campos'],
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'ver_campo',
+            'description': ('Muestra un campo global y a cuánto afecta '
+                            'cambiarlo: formularios que lo usan y registros '
+                            'con datos. Úsala antes de proponer un cambio.'),
+            'parameters': {
+                'type': 'object',
+                'properties': {'campo_id': {'type': 'integer'}},
+                'required': ['campo_id'],
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'proponer_edicion_campo',
+            'description': ('Entrega cómo debe quedar un campo global. Sólo '
+                            'el nombre y las opciones; el tipo no se cambia.'),
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'campo_id': {'type': 'integer'},
+                    'nombre':   {'type': 'string',
+                                 'description': 'Sólo si cambia'},
+                    'opciones': {'type': 'array', 'items': {'type': 'string'},
+                                 'description': ('Lista COMPLETA final, sólo '
+                                                 'para campos de selección')},
+                },
+                'required': ['campo_id'],
             },
         },
     },
@@ -569,6 +611,126 @@ def validar_edicion(cursor, empresa_id, cruda):
     return propuesta, avisos
 
 
+def ver_campo(cursor, empresa_id, campo_id):
+    """Un campo global y el alcance de cambiarlo."""
+    cursor.execute("""
+        SELECT id, nombre, tipo, opciones, configuracion
+        FROM campos_globales
+        WHERE id = %s AND empresa_id = %s AND objeto = 'formulario'
+    """, (campo_id, empresa_id))
+    fila = cursor.fetchone()
+    if not fila:
+        return {'error': 'Ese campo no existe o no es de tu empresa.'}
+
+    # Los campos de Synchro los controla la integración: cambiarlos aquí
+    # rompería la correspondencia con el formulario de Bentley.
+    if (fila[4] or {}).get('origen') == 'synchro':
+        return {'error': 'Ese campo viene de Synchro Control y no se puede '
+                         'editar desde aquí.'}
+
+    cursor.execute("""
+        SELECT count(*) FROM formularios
+        WHERE empresa_id = %s AND campos @> %s::jsonb
+    """, (empresa_id, json.dumps([{'id': campo_id}])))
+    formularios = cursor.fetchone()[0]
+
+    cursor.execute("""
+        SELECT count(*)
+        FROM respuestas_formulario rf
+        JOIN proyectos p ON p.id = rf.id_proyecto
+        WHERE p.empresa_id = %s AND rf.respuestas ? %s
+    """, (empresa_id, str(campo_id)))
+    registros = cursor.fetchone()[0]
+
+    return {'campo_id': fila[0], 'nombre': fila[1], 'tipo': fila[2],
+            'opciones': fila[3] or [],
+            'formularios_que_lo_usan': formularios,
+            'registros_con_datos': registros}
+
+
+def validar_edicion_campo(cursor, empresa_id, cruda):
+    """Verifica el cambio de un campo global y calcula su impacto."""
+    try:
+        campo_id = int(cruda.get('campo_id'))
+    except (TypeError, ValueError):
+        raise ValueError('Falta el campo a editar.')
+
+    actual = ver_campo(cursor, empresa_id, campo_id)
+    if 'error' in actual:
+        raise ValueError(actual['error'])
+
+    avisos = []
+    nombre_nuevo = (cruda.get('nombre') or '').strip() or actual['nombre']
+
+    if nombre_nuevo != actual['nombre']:
+        cursor.execute("""
+            SELECT id, nombre FROM campos_globales
+            WHERE empresa_id = %s AND objeto = 'formulario' AND id <> %s
+        """, (empresa_id, campo_id))
+        for otro_id, otro_nombre in cursor.fetchall():
+            if _clave_nombre(otro_nombre) == _clave_nombre(nombre_nuevo):
+                raise ValueError(f'Ya existe otro campo llamado '
+                                 f'«{otro_nombre}». Usa otro nombre.')
+        if actual['formularios_que_lo_usan'] > 1:
+            avisos.append(f'El nombre cambia en los '
+                          f'{actual["formularios_que_lo_usan"]} formularios '
+                          f'que usan este campo, no sólo en uno.')
+
+    # ── Opciones ──
+    opciones_nuevas = actual['opciones']
+    quitadas = []
+
+    if cruda.get('opciones') is not None:
+        if actual['tipo'] not in TIPOS_CON_OPCIONES:
+            raise ValueError(f'«{actual["nombre"]}» es de tipo '
+                             f'{actual["tipo"]} y no tiene opciones.')
+
+        opciones_nuevas = [str(o).strip() for o in cruda['opciones']
+                           if str(o).strip()][:50]
+        if not opciones_nuevas:
+            raise ValueError('Un campo de selección no puede quedarse sin '
+                             'opciones.')
+
+        antes = [_texto_opcion(o) for o in actual['opciones']]
+        salen = [o for o in antes if o not in opciones_nuevas]
+
+        for opcion in salen:
+            # Cuenta tanto el caso de selección única (valor suelto) como
+            # el de selección múltiple (arreglo).
+            cursor.execute("""
+                SELECT count(*)
+                FROM respuestas_formulario rf
+                JOIN proyectos p ON p.id = rf.id_proyecto
+                WHERE p.empresa_id = %s
+                  AND (rf.respuestas->>%s = %s
+                       OR (jsonb_typeof(rf.respuestas->%s) = 'array'
+                           AND rf.respuestas->%s ? %s))
+            """, (empresa_id, str(campo_id), opcion,
+                  str(campo_id), str(campo_id), opcion))
+            n = cursor.fetchone()[0]
+            quitadas.append({'opcion': opcion, 'registros': n})
+            if n:
+                avisos.append(f'La opción «{opcion}» se usa en {n} '
+                              f'registro(s). Esos datos no se borran, pero la '
+                              f'opción deja de poder escogerse.')
+
+    if cruda.get('tipo'):
+        avisos.append('El tipo no se cambia desde aquí: hacerlo dejaría '
+                      'inservibles los datos ya registrados.')
+
+    return {
+        'tipo':          'editar_campo',
+        'campo_id':      campo_id,
+        'nombre':        nombre_nuevo,
+        'nombre_actual': actual['nombre'],
+        'tipo_campo':    actual['tipo'],
+        'opciones':      opciones_nuevas,
+        'opciones_actuales': [_texto_opcion(o) for o in actual['opciones']],
+        'opciones_quitadas': quitadas,
+        'formularios_que_lo_usan': actual['formularios_que_lo_usan'],
+        'registros_con_datos':     actual['registros_con_datos'],
+    }, avisos
+
 # ──────────────────────────── Conversación ────────────────────────────
 
 def responder(cursor, empresa_id, historial):
@@ -671,6 +833,31 @@ def responder(cursor, empresa_id, historial):
                          f'{len(propuesta["campos"])} campos.')
                 return texto, propuesta, avisos
 
+            elif nombre == 'ver_campo':
+                mensajes.append({
+                    'role': 'tool',
+                    'tool_call_id': llamada.id,
+                    'content': json.dumps(
+                        ver_campo(cursor, empresa_id, args.get('campo_id')),
+                        ensure_ascii=False),
+                })
+
+            elif nombre == 'proponer_edicion_campo':
+                try:
+                    propuesta, avisos = validar_edicion_campo(
+                        cursor, empresa_id, args)
+                except ValueError as e:
+                    mensajes.append({
+                        'role': 'tool',
+                        'tool_call_id': llamada.id,
+                        'content': json.dumps({'error': str(e)},
+                                              ensure_ascii=False),
+                    })
+                    continue
+
+                return (f'Te propongo este cambio en '
+                        f'«{propuesta["nombre_actual"]}».'), propuesta, avisos
+
             elif nombre == 'proponer_campos':
                 # Se reusa la misma validación con un nombre de relleno:
                 # las reglas de tipos y de duplicados son idénticas.
@@ -738,6 +925,29 @@ def crear_desde_propuesta(cursor, empresa_id, user_id, propuesta):
         if not creados:
             raise ValueError('No quedó ningún campo nuevo por crear.')
         return {'tipo': 'campos', 'creados': creados}
+
+    # Cambio de un campo global.
+    if propuesta.get('tipo') == 'editar_campo':
+        campo_id = propuesta['campo_id']
+
+        # Se revalida que siga siendo editable y que no sea de Synchro.
+        cursor.execute("""
+            SELECT 1 FROM campos_globales
+            WHERE id = %s AND empresa_id = %s AND objeto = 'formulario'
+              AND coalesce(configuracion->>'origen', '') <> 'synchro'
+        """, (campo_id, empresa_id))
+        if not cursor.fetchone():
+            raise ValueError('Ese campo ya no se puede editar.')
+
+        cursor.execute("""
+            UPDATE campos_globales
+            SET nombre = %s, opciones = %s::jsonb
+            WHERE id = %s AND empresa_id = %s
+        """, (propuesta['nombre'],
+              json.dumps(propuesta.get('opciones') or []),
+              campo_id, empresa_id))
+
+        return {'tipo': 'campo', 'campo_id': campo_id}
 
     # Edición de un formulario existente.
     if propuesta.get('tipo') == 'editar_formulario':
