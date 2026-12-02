@@ -1223,6 +1223,49 @@ def crear_desde_propuesta(cursor, empresa_id, user_id, propuesta):
             raise ValueError('No quedó ningún campo nuevo por crear.')
         return {'tipo': 'campos', 'creados': creados}
 
+    # Proyecto nuevo.
+    if propuesta.get('tipo') == 'proyecto':
+        # Se revalida el tipo: entre la propuesta y la confirmación
+        # alguien pudo borrarlo desde Configuración.
+        cursor.execute("""
+            SELECT 1 FROM tipos_proyecto WHERE id = %s AND empresa_id = %s
+        """, (propuesta['tipo_proyecto_id'], empresa_id))
+        if not cursor.fetchone():
+            raise ValueError('Ese tipo de proyecto ya no existe.')
+
+        cursor.execute("""
+            INSERT INTO proyectos
+                (nombre_proyecto, fecha_inicio, fecha_fin,
+                 tipo_proyecto_id, datos_tipo, user_id, empresa_id)
+            VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)
+            RETURNING id
+        """, (propuesta['nombre'],
+              propuesta.get('fecha_inicio'),
+              propuesta.get('fecha_fin'),
+              propuesta['tipo_proyecto_id'],
+              json.dumps(propuesta.get('datos') or {}),
+              user_id, empresa_id))
+        proyecto_id = cursor.fetchone()[0]
+
+        # Sin esta fila, quien creó el proyecto no lo ve en su lista.
+        cursor.execute("""
+            INSERT INTO proyecto_usuarios (id_proyecto, user_id, empresa_id)
+            VALUES (%s, %s, %s)
+        """, (proyecto_id, user_id, empresa_id))
+
+        for formulario in propuesta.get('formularios') or []:
+            # Se vuelve a comprobar la empresa: la lista viene de una
+            # propuesta guardada, no de una consulta recién hecha.
+            cursor.execute("""
+                INSERT INTO proyecto_formularios
+                    (proyecto_id, formulario_id, empresa_id)
+                SELECT %s, f.id, %s
+                FROM formularios f
+                WHERE f.id = %s AND f.empresa_id = %s
+            """, (proyecto_id, empresa_id, formulario['id'], empresa_id))
+
+        return {'tipo': 'proyecto', 'proyecto_id': proyecto_id}
+
     # Cambio de un campo global.
     if propuesta.get('tipo') == 'editar_campo':
         campo_id = propuesta['campo_id']
@@ -1573,7 +1616,7 @@ def subir_archivo():
 
 @agente_bp.route('/crear', methods=['POST'])
 def crear_formulario():
-    """Confirma una propuesta: crea los campos nuevos y el formulario."""
+    """Confirma una propuesta: crea o modifica lo que el agente propuso."""
     error = _solo_admin()
     if error:
         return error
@@ -1614,5 +1657,16 @@ def crear_formulario():
         traceback.print_exc()
         return jsonify({'success': False,
                         'error': 'No se pudo crear el formulario.'}), 500
+
+    # Fuera de la transacción: el aviso no puede afectar a lo que ya se
+    # guardó, y el proyecto tiene que existir antes de anunciarlo.
+    if resultado.get('tipo') == 'proyecto':
+        try:
+            from webhooks import lanzar_evento
+            lanzar_evento('proyecto.creado', empresa_id,
+                          proyecto_id=resultado['proyecto_id'],
+                          user_id=session.get('user_id'))
+        except Exception as e:
+            print(f'[AGENTE] No se pudo lanzar el webhook: {e}')
 
     return jsonify(dict({'success': True}, **resultado))
