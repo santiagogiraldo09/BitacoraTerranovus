@@ -70,7 +70,13 @@
     background: #fafafa;
 }
 
-.ag-msg { max-width: 86%; font-size: 13.2px; line-height: 1.55; }
+.ag-msg {
+    max-width: 86%;
+    font-size: 13.2px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+}
+
 .ag-msg.usuario {
     align-self: flex-end;
     background: var(--naranja, #FFAF33);
@@ -170,3 +176,15 @@
     color: #9ca3af;
     margin-left: 6px;
 }
+
+/* Botón de adjuntar */
+.ag-entrada .ag-adjuntar {
+    width: 40px; height: 40px;
+    border: 1px solid var(--gris-borde, #e5e7eb);
+    border-radius: 9px;
+    background: #fff;
+    color: #6b7280;
+    cursor: pointer;
+    flex: 0 0 auto;
+}
+.ag-entrada .ag-adjuntar:hover { background: #f9fafb; color: #374151; }

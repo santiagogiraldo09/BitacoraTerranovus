@@ -18,8 +18,12 @@
     var SALUDO = 'Soy el asistente de formularios. Descríbeme qué necesitas ' +
                  'registrar y te armo el formulario, reutilizando los campos ' +
                  'que tu empresa ya tiene.\n\n' +
-                 'Sólo sé crear formularios: no consulto registros ni genero ' +
+                 'También puedes adjuntar un formato que ya uses —Excel, ' +
+                 'Word, PDF o una foto del papel— y lo leo por ti.\n\n' +
+                 'Sólo sé de formularios: no consulto registros ni genero ' +
                  'informes.';
+
+    var MAX_MB = 10;
 
     // ── Utilidades ──────────────────────────────────────────
 
@@ -270,6 +274,56 @@
         }
     }
 
+    async function subirArchivo(archivo) {
+        if (ocupado) return;
+
+        if (archivo.size > MAX_MB * 1024 * 1024) {
+            pintarMensaje('asistente',
+                'Ese archivo pesa más de ' + MAX_MB + ' MB.');
+            return;
+        }
+
+        ocupado = true;
+        btnEnviar.disabled = true;
+
+        // La burbuja aparece de una con el nombre, y se reemplaza después
+        // por lo que el agente leyó: así hay respuesta inmediata sin
+        // dejar dos mensajes redundantes en el hilo.
+        var burbuja   = pintarMensaje('usuario', '📎 ' + archivo.name);
+        var esperando = pintarMensaje('asistente', 'Leyendo el archivo…');
+        esperando.classList.add('escribiendo');
+
+        var cuerpo = new FormData();
+        cuerpo.append('archivo', archivo);
+
+        try {
+            var res  = await fetch('/api/agente/archivo',
+                                   { method: 'POST', body: cuerpo });
+            var data = await res.json();
+            esperando.remove();
+
+            if (!data.success) {
+                burbuja.textContent = '📎 ' + archivo.name;
+                pintarMensaje('asistente', data.error || 'No pude leer el archivo.');
+                return;
+            }
+
+            if (data.lectura) burbuja.textContent = data.lectura;
+
+            pintarMensaje('asistente', data.contenido);
+            if (data.propuesta) {
+                pintarPropuesta(data.propuesta, data.avisos, data.mensaje_id);
+            }
+        } catch (e) {
+            esperando.remove();
+            pintarMensaje('asistente', 'Se perdió la conexión al subir el archivo.');
+        } finally {
+            ocupado = false;
+            btnEnviar.disabled = false;
+            alFinal();
+        }
+    }
+
     async function crear(mensajeId, boton, esEdicion) {
         boton.disabled = true;
         boton.textContent = esEdicion ? 'Guardando…' : 'Creando…';
@@ -367,7 +421,11 @@
             '</div>' +
             '<div class="ag-mensajes"></div>' +
             '<div class="ag-entrada">' +
-                '<textarea placeholder="Ej: un formulario para control de calidad de concreto" ' +
+                '<input type="file" class="ag-archivo" hidden ' +
+                       'accept=".xlsx,.xlsm,.docx,.pdf,.png,.jpg,.jpeg,.webp">' +
+                '<button class="ag-adjuntar" title="Adjuntar un formato">' +
+                    '<i class="fas fa-paperclip"></i></button>' +
+                '<textarea placeholder="Describe el formulario, o adjunta un formato" ' +
                           'rows="1"></textarea>' +
                 '<button class="ag-enviar"><i class="fas fa-paper-plane"></i></button>' +
             '</div>';
@@ -382,6 +440,17 @@
         panel.querySelector('.ag-cerrar').addEventListener('click', cerrar);
         panel.querySelector('.ag-nueva').addEventListener('click', reiniciar);
         btnEnviar.addEventListener('click', enviar);
+
+        var entradaArchivo = panel.querySelector('.ag-archivo');
+        panel.querySelector('.ag-adjuntar').addEventListener('click', function () {
+            if (!ocupado) entradaArchivo.click();
+        });
+        entradaArchivo.addEventListener('change', function () {
+            if (this.files && this.files[0]) subirArchivo(this.files[0]);
+            // Se limpia para que subir el MISMO archivo otra vez vuelva a
+            // disparar el evento; si no, el segundo intento no hace nada.
+            this.value = '';
+        });
 
         // Enter envía; Shift+Enter hace salto de línea.
         texto.addEventListener('keydown', function (e) {
