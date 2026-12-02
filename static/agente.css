@@ -188,3 +188,6 @@
     flex: 0 0 auto;
 }
 .ag-entrada .ag-adjuntar:hover { background: #f9fafb; color: #374151; }
+
+/* Datos de un proyecto propuesto */
+.ag-dato { font-weight: 600; color: #374151; }

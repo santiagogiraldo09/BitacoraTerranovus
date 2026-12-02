@@ -120,6 +120,49 @@
             return;
         }
 
+        if (propuesta.tipo === 'proyecto') {
+            var datos = (propuesta.detalle || []).map(function (d) {
+                return '<div class="ag-campo">' +
+                         '<span class="ag-dato">' + esc(d.nombre) + '</span>' +
+                         '<span class="ag-tipo">' + esc(d.valor) + '</span>' +
+                       '</div>';
+            }).join('');
+
+            var forms = (propuesta.formularios || []).map(function (f) {
+                return '<div class="ag-campo">' +
+                         '<span class="ag-tag nuevo">formulario</span>' +
+                         '<span>' + esc(f.nombre) + '</span>' +
+                       '</div>';
+            }).join('');
+
+            var periodo = '';
+            if (propuesta.fecha_inicio || propuesta.fecha_fin) {
+                periodo = ' · ' + (propuesta.fecha_inicio || 'sin inicio') +
+                          ' a ' + (propuesta.fecha_fin || 'sin fin');
+            }
+
+            div.innerHTML =
+                '<h5>' + esc(propuesta.nombre) + '</h5>' +
+                '<div class="ag-resumen">' + esc(propuesta.tipo_nombre) +
+                    periodo + '</div>' +
+                '<div class="ag-campos">' + (datos + forms) + '</div>' +
+                ((avisos && avisos.length)
+                    ? '<div class="ag-avisos">' + avisos.map(function (a) {
+                          return '<div>' + esc(a) + '</div>'; }).join('') +
+                      '</div>'
+                    : '') +
+                '<button class="ag-crear">Crear proyecto</button>';
+
+            div.querySelector('.ag-crear')
+               .addEventListener('click', function () {
+                   crear(mensajeId, this, false, 'Crear proyecto');
+               });
+
+            caja.appendChild(div);
+            alFinal();
+            return;
+        }
+
         function fila(etiqueta, clase, nombre, tipo, extra) {
             return '<div class="ag-campo">' +
                      '<span class="ag-tag ' + clase + '">' + etiqueta + '</span>' +
@@ -324,7 +367,7 @@
         }
     }
 
-    async function crear(mensajeId, boton, esEdicion) {
+    async function crear(mensajeId, boton, esEdicion, textoOriginal) {
         boton.disabled = true;
         boton.textContent = esEdicion ? 'Guardando…' : 'Creando…';
         try {
@@ -339,6 +382,18 @@
                 boton.disabled = false;
                 boton.textContent = 'Crear formulario';
                 pintarMensaje('asistente', data.error || 'No se pudo crear.');
+                return;
+            }
+
+            // Un proyecto no vive en Configuración: va a la lista de
+            // proyectos, que es otra página.
+            if (data.tipo === 'proyecto') {
+                boton.textContent = 'Proyecto creado';
+                pintarMensaje('asistente',
+                    'Listo. Te llevo a la lista de proyectos.');
+                setTimeout(function () {
+                    window.location.href = '/registros';
+                }, 1200);
                 return;
             }
 
