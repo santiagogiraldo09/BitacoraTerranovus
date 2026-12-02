@@ -115,6 +115,60 @@ sola cosa, la más importante. No interrogues.
 
 Responde en español, breve y sin rodeos."""
 
+INSTRUCCIONES_LECTURA = """Eres un lector de formatos. Te dan el contenido de \
+un archivo —una hoja de cálculo, un documento o la foto de un formato en \
+papel— y tu trabajo es listar los campos que ese formato pide llenar.
+
+Devuelve una lista, un campo por línea, con el nombre tal como aparece en el \
+archivo y entre paréntesis el tipo de dato que parece ser: texto, texto largo, \
+número, fecha, hora, selección, sí/no, moneda, porcentaje, imagen o adjunto.
+
+Si un campo es de selección y el formato muestra las opciones, inclúyelas.
+
+Reglas:
+- Lista sólo lo que el formato pide LLENAR. Los títulos, los encabezados de \
+sección, los logos y las instrucciones no son campos.
+- No inventes campos que el archivo no muestra.
+- Si algo no se alcanza a leer, dilo en vez de adivinar.
+- Si el archivo trae datos de ejemplo ya llenos, úsalos para deducir el tipo, \
+pero no los incluyas como si fueran opciones.
+
+Responde sólo con la lista y, si hace falta, una línea al final con lo que no \
+quedó claro. Nada más."""
+
+
+def leer_archivo(nombre, lectura):
+    """Etapa 1: convierte el archivo en una lectura en texto.
+
+    Se hace en una llamada aparte y el resultado se guarda como texto en
+    la conversación. Así el historial no arrastra la imagen en cada turno
+    —que sería caro— y el usuario puede corregir lo que el agente entendió
+    simplemente escribiéndolo.
+    """
+    from app import openai_client
+
+    if lectura['modo'] == 'texto':
+        contenido = [{
+            'type': 'text',
+            'text': (f'Contenido del archivo «{nombre}»:\n\n'
+                     + lectura['texto'][:60000]),
+        }]
+    else:
+        contenido = [{'type': 'text',
+                      'text': f'Páginas del archivo «{nombre}».'}]
+        for url in lectura['imagenes']:
+            # 'high' cuesta más, pero un formato impreso con letra chica
+            # no se lee en baja resolución.
+            contenido.append({'type': 'image_url',
+                              'image_url': {'url': url, 'detail': 'high'}})
+
+    respuesta = openai_client.chat.completions.create(
+        model=MODELO,
+        messages=[{'role': 'system', 'content': INSTRUCCIONES_LECTURA},
+                  {'role': 'user',   'content': contenido}],
+        temperature=0.1,
+    )
+    return (respuesta.choices[0].message.content or '').strip()
 
 HERRAMIENTAS = [
     {
@@ -1081,6 +1135,46 @@ def _mensajes(cursor, conversacion_id):
     """, (conversacion_id,))
     return cursor.fetchall()
 
+def _turno(cursor, empresa_id, user_id, texto_usuario):
+    """Un intercambio completo: guarda, consulta al agente y guarda.
+
+    Lo usan el envío de un mensaje y la carga de un archivo: sin esto, la
+    lógica quedaría duplicada en dos sitios y se desincronizaría.
+    """
+    conv_id = _conversacion_activa(cursor, empresa_id, user_id)
+    previos = _mensajes(cursor, conv_id)
+
+    if len(previos) >= MAX_MENSAJES_CONVERSACION:
+        raise ValueError('Esta conversación ya está muy larga. '
+                         'Empieza una nueva para seguir.')
+
+    cursor.execute("""
+        INSERT INTO agente_mensajes (conversacion_id, rol, contenido)
+        VALUES (%s, 'usuario', %s)
+    """, (conv_id, texto_usuario))
+
+    historial = [{'role': 'user' if f[1] == 'usuario' else 'assistant',
+                  'content': f[2] or ''} for f in previos]
+    historial.append({'role': 'user', 'content': texto_usuario})
+
+    respuesta, propuesta, avisos = responder(cursor, empresa_id, historial)
+
+    cursor.execute("""
+        INSERT INTO agente_mensajes
+            (conversacion_id, rol, contenido, propuesta)
+        VALUES (%s, 'asistente', %s, %s::jsonb)
+        RETURNING id
+    """, (conv_id, respuesta, json.dumps(propuesta) if propuesta else None))
+    mensaje_id = cursor.fetchone()[0]
+
+    if not previos:
+        cursor.execute("""
+            UPDATE agente_conversaciones SET titulo = %s
+            WHERE id = %s AND titulo IS NULL
+        """, (texto_usuario[:80], conv_id))
+
+    return {'conversacion_id': conv_id, 'mensaje_id': mensaje_id,
+            'contenido': respuesta, 'propuesta': propuesta, 'avisos': avisos}
 
 @agente_bp.route('/conversacion', methods=['GET'])
 def obtener_conversacion():
@@ -1157,49 +1251,10 @@ def enviar_mensaje():
 
     try:
         with db_connection() as (conn, cursor):
-            conv_id = _conversacion_activa(cursor, empresa_id, user_id)
-            previos = _mensajes(cursor, conv_id)
-
-            if len(previos) >= MAX_MENSAJES_CONVERSACION:
-                return jsonify({
-                    'success': False,
-                    'error': 'Esta conversación ya está muy larga. '
-                             'Empieza una nueva para seguir.'}), 400
-
-            cursor.execute("""
-                INSERT INTO agente_mensajes (conversacion_id, rol, contenido)
-                VALUES (%s, 'usuario', %s)
-            """, (conv_id, texto))
-
-            # El historial que ve el modelo lleva sólo el texto. Las
-            # llamadas a herramientas de vueltas anteriores no se guardan:
-            # emparejar sus identificadores entre peticiones es frágil, y
-            # volver a buscar campos cuesta poco y da datos frescos.
-            historial = [{'role': 'user' if f[1] == 'usuario' else 'assistant',
-                          'content': f[2] or ''} for f in previos]
-            historial.append({'role': 'user', 'content': texto})
-
-            respuesta, propuesta, avisos = responder(cursor, empresa_id,
-                                                     historial)
-
-            cursor.execute("""
-                INSERT INTO agente_mensajes
-                    (conversacion_id, rol, contenido, propuesta)
-                VALUES (%s, 'asistente', %s, %s::jsonb)
-                RETURNING id
-            """, (conv_id, respuesta,
-                  json.dumps(propuesta) if propuesta else None))
-            mensaje_id = cursor.fetchone()[0]
-
-            # El título se fija con la primera frase: es lo que identifica
-            # la conversación en una lista futura.
-            if not previos:
-                cursor.execute("""
-                    UPDATE agente_conversaciones SET titulo = %s
-                    WHERE id = %s AND titulo IS NULL
-                """, (texto[:80], conv_id))
-
-    except Exception as e:
+            resultado = _turno(cursor, empresa_id, user_id, texto)
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+    except Exception:
         import traceback
         print('[AGENTE] Error atendiendo el mensaje:')
         traceback.print_exc()
@@ -1207,15 +1262,71 @@ def enviar_mensaje():
                         'error': 'El asistente no pudo responder. '
                                  'Intenta de nuevo.'}), 500
 
-    return jsonify({
-        'success':         True,
-        'conversacion_id': conv_id,
-        'mensaje_id':      mensaje_id,
-        'contenido':       respuesta,
-        'propuesta':       propuesta,
-        'avisos':          avisos,
-    })
+    return jsonify(dict({'success': True}, **resultado))
 
+@agente_bp.route('/archivo', methods=['POST'])
+def subir_archivo():
+    """Lee un formato y responde con la propuesta de formulario."""
+    error = _solo_admin()
+    if error:
+        return error
+
+    from app import db_connection
+    from lectores_archivo import leer, ArchivoNoSoportado
+
+    archivo = request.files.get('archivo')
+    if not archivo or not archivo.filename:
+        return jsonify({'success': False,
+                        'error': 'No llegó ningún archivo.'}), 400
+
+    nombre = archivo.filename[:150]
+
+    try:
+        lectura = leer(nombre, archivo.read())
+    except ArchivoNoSoportado as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+    except Exception:
+        import traceback
+        print('[AGENTE] Error leyendo el archivo:')
+        traceback.print_exc()
+        return jsonify({'success': False,
+                        'error': 'No se pudo procesar el archivo.'}), 500
+
+    try:
+        detectado = leer_archivo(nombre, lectura)
+    except Exception:
+        import traceback
+        print('[AGENTE] Error interpretando el archivo:')
+        traceback.print_exc()
+        return jsonify({'success': False,
+                        'error': 'No se pudo interpretar el contenido del '
+                                 'archivo.'}), 500
+
+    # Entra a la conversación como mensaje del usuario: es lo que él
+    # mostró, y así puede corregirlo escribiendo en vez de volver a subir
+    # el archivo.
+    texto = (f'[Archivo: {nombre}]\n\n'
+             f'Campos detectados en el formato:\n{detectado}\n\n'
+             f'Arma un formulario con esto.')
+
+    try:
+        with db_connection() as (conn, cursor):
+            resultado = _turno(cursor, session.get('empresa_id'),
+                               session.get('user_id'), texto)
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+    except Exception:
+        import traceback
+        print('[AGENTE] Error atendiendo el archivo:')
+        traceback.print_exc()
+        return jsonify({'success': False,
+                        'error': 'El asistente no pudo responder.'}), 500
+
+    resultado['avisos'] = (lectura.get('avisos') or []) + \
+                          (resultado.get('avisos') or [])
+    resultado['lectura'] = texto
+
+    return jsonify(dict({'success': True}, **resultado))
 
 @agente_bp.route('/crear', methods=['POST'])
 def crear_formulario():
