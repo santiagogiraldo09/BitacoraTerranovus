@@ -56,9 +56,10 @@ MAX_HISTORIAL = 20       # mensajes que se le pasan al modelo
 INSTRUCCIONES = """Eres el asistente de formularios de Bitácora Digital, una \
 aplicación donde se registra lo que pasa en obras y plantas de producción.
 
-Haces cuatro cosas: armar formularios nuevos, crear campos globales sueltos, \
-modificar formularios que ya existen, y corregir el nombre o las opciones de \
-un campo global. No creas ni cambias registros y no consultas datos. No \
+Haces cinco cosas: armar formularios nuevos, crear campos globales sueltos, \
+modificar formularios que ya existen, corregir el nombre o las opciones de un \
+campo global, y crear proyectos. No creas ni cambias registros y no consultas \
+datos. No \
 consultas registros, no generas informes y no respondes preguntas sobre los \
 datos de la empresa. Si te piden algo de eso, dilo en una frase y ofrece lo \
 que sí puedes hacer.
@@ -101,6 +102,18 @@ Dile siempre a cuántos afecta.
 9. El TIPO de un campo no se puede cambiar. Si te lo piden, explica que \
 hacerlo dejaría inservibles los datos ya registrados y que eso se hace desde \
 Gestión de Campos, a conciencia.
+
+10. Un proyecto siempre nace de un TIPO de proyecto. Usa \
+`ver_tipo_proyecto` para saber qué datos pide ese tipo, y después \
+`proponer_proyecto`.
+
+11. Si faltan datos obligatorios del tipo, pregúntalos TODOS EN UN SOLO \
+MENSAJE, en una lista. Preguntar de a uno convierte la creación de un \
+proyecto en un interrogatorio y es peor que llenar la pantalla a mano.
+
+12. Puedes asignarle formularios al proyecto, de los que la empresa ya \
+tiene. No puedes quitar formularios de un proyecto existente: eso escondería \
+los registros ya hechos con ellos.
 
 CRITERIO
 
@@ -345,6 +358,49 @@ HERRAMIENTAS = [
             },
         },
     },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'ver_tipo_proyecto',
+            'description': ('Muestra qué datos pide un tipo de proyecto. '
+                            'Úsala antes de proponer un proyecto nuevo.'),
+            'parameters': {
+                'type': 'object',
+                'properties': {'tipo_proyecto_id': {'type': 'integer'}},
+                'required': ['tipo_proyecto_id'],
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': 'proponer_proyecto',
+            'description': 'Entrega un proyecto nuevo, listo para crear.',
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'tipo_proyecto_id': {'type': 'integer'},
+                    'nombre':           {'type': 'string'},
+                    'fecha_inicio':     {'type': 'string',
+                                         'description': 'AAAA-MM-DD'},
+                    'fecha_fin':        {'type': 'string',
+                                         'description': 'AAAA-MM-DD'},
+                    'datos': {
+                        'type': 'object',
+                        'description': ('Valores del tipo, con el id del '
+                                        'campo como llave.'),
+                        'additionalProperties': True,
+                    },
+                    'formularios': {
+                        'type': 'array',
+                        'items': {'type': 'integer'},
+                        'description': 'Ids de formularios a asignar',
+                    },
+                },
+                'required': ['tipo_proyecto_id', 'nombre'],
+            },
+        },
+    },
 ]
 
 
@@ -560,6 +616,23 @@ def _catalogo(cursor, empresa_id):
     if forms:
         lineas = '\n'.join(f'{f[0]} · {f[1]}' for f in forms)
         partes.append('\n\nFORMULARIOS QUE SE PUEDEN EDITAR:\n' + lineas)
+
+    # ── Tipos de proyecto ──
+    cursor.execute("""
+        SELECT id, nombre FROM tipos_proyecto
+        WHERE empresa_id = %s
+        ORDER BY nombre
+        LIMIT %s
+    """, (empresa_id, MAX_CATALOGO))
+    tipos = cursor.fetchall()
+
+    if tipos:
+        lineas = '\n'.join(f'{t[0]} · {t[1]}' for t in tipos)
+        partes.append('\n\nTIPOS DE PROYECTO — un proyecto nuevo siempre '
+                      'nace de uno de estos:\n' + lineas)
+    else:
+        partes.append('\n\nLa empresa no tiene tipos de proyecto definidos, '
+                      'así que todavía no se pueden crear proyectos.')
 
     return ''.join(partes)
 
@@ -785,6 +858,151 @@ def validar_edicion_campo(cursor, empresa_id, cruda):
         'registros_con_datos':     actual['registros_con_datos'],
     }, avisos
 
+def ver_tipo_proyecto(cursor, empresa_id, tipo_id):
+    """Qué datos pide un tipo de proyecto."""
+    cursor.execute("""
+        SELECT nombre, descripcion, campos FROM tipos_proyecto
+        WHERE id = %s AND empresa_id = %s
+    """, (tipo_id, empresa_id))
+    fila = cursor.fetchone()
+    if not fila:
+        return {'error': 'Ese tipo de proyecto no existe o no es de tu empresa.'}
+
+    referencias = fila[2] or []
+    ids = [r['id'] for r in referencias
+           if isinstance(r, dict) and 'id' in r]
+    requeridos = {r['id']: bool(r.get('requerido')) for r in referencias
+                  if isinstance(r, dict) and 'id' in r}
+
+    campos = []
+    if ids:
+        cursor.execute("""
+            SELECT id, nombre, tipo, opciones, es_sistema
+            FROM campos_globales
+            WHERE id = ANY(%s) AND empresa_id = %s AND objeto = 'proyecto'
+        """, (ids, empresa_id))
+        definiciones = {c[0]: c for c in cursor.fetchall()}
+        for cid in ids:          # el orden lo da el tipo, no la consulta
+            d = definiciones.get(cid)
+            if not d:
+                continue
+            campos.append({
+                'id': d[0], 'nombre': d[1], 'tipo': d[2],
+                'opciones': (d[3] or [])[:20] if isinstance(d[3], list) else [],
+                # Los de sistema son obligatorios siempre, lo diga o no
+                # la referencia del tipo.
+                'requerido': bool(d[4]) or requeridos.get(cid, False),
+            })
+
+    return {'tipo_proyecto_id': tipo_id, 'nombre': fila[0],
+            'descripcion': fila[1], 'campos': campos}
+
+
+def validar_proyecto(cursor, empresa_id, cruda):
+    """Verifica un proyecto propuesto.
+
+    La validación de los valores es la MISMA de la API: mismos tipos,
+    mismas reglas. Se importa en vez de reescribirla para que el agente
+    y la API nunca difieran en qué consideran una fecha válida.
+    """
+    from api_publica import _normalizar, _valor_fecha, TIPOS_NO_ACEPTADOS
+
+    avisos = []
+
+    try:
+        tipo_id = int(cruda.get('tipo_proyecto_id'))
+    except (TypeError, ValueError):
+        raise ValueError('Falta el tipo de proyecto.')
+
+    tipo = ver_tipo_proyecto(cursor, empresa_id, tipo_id)
+    if 'error' in tipo:
+        raise ValueError(tipo['error'])
+
+    nombre = (cruda.get('nombre') or '').strip()
+    if not nombre:
+        raise ValueError('El proyecto necesita un nombre.')
+
+    fechas = {}
+    for clave in ('fecha_inicio', 'fecha_fin'):
+        valor = (cruda.get(clave) or '').strip()
+        if not valor:
+            continue
+        try:
+            fechas[clave] = _valor_fecha(valor)
+        except ValueError:
+            raise ValueError(f'La {clave.replace("_", " ")} no tiene un '
+                             f'formato de fecha válido.')
+
+    if (fechas.get('fecha_inicio') and fechas.get('fecha_fin')
+            and fechas['fecha_inicio'] > fechas['fecha_fin']):
+        raise ValueError('La fecha de inicio es posterior a la de fin.')
+
+    # ── Los datos del tipo ──
+    por_id = {c['id']: c for c in tipo['campos']}
+    entrantes = cruda.get('datos') or {}
+    datos, detalle = {}, []
+
+    for clave, valor in entrantes.items():
+        try:
+            cid = int(clave)
+        except (TypeError, ValueError):
+            avisos.append(f'Se descartó «{clave}»: no es un id de campo.')
+            continue
+
+        campo = por_id.get(cid)
+        if not campo:
+            avisos.append(f'Se descartó el campo {cid}: no pertenece a este '
+                          f'tipo de proyecto.')
+            continue
+        if campo['tipo'] in TIPOS_NO_ACEPTADOS:
+            avisos.append(f'«{campo["nombre"]}» es de tipo {campo["tipo"]} y '
+                          f'hay que llenarlo desde la pantalla del proyecto.')
+            continue
+        if valor is None or valor == '' or valor == []:
+            continue
+
+        try:
+            datos[str(cid)] = _normalizar(
+                {'tipo': campo['tipo'], 'opciones': campo['opciones'],
+                 'configuracion': {}}, valor)
+            detalle.append({'nombre': campo['nombre'],
+                            'valor': str(datos[str(cid)])[:120]})
+        except ValueError as e:
+            raise ValueError(f'«{campo["nombre"]}»: {e}')
+
+    faltantes = [c['nombre'] for c in tipo['campos']
+                 if c['requerido'] and c['tipo'] not in TIPOS_NO_ACEPTADOS
+                 and str(c['id']) not in datos]
+    if faltantes:
+        raise ValueError('Faltan datos obligatorios de este tipo de '
+                         'proyecto: ' + ', '.join(faltantes) + '.')
+
+    # ── Formularios a asignar ──
+    pedidos = [int(f) for f in (cruda.get('formularios') or [])
+               if str(f).isdigit()]
+    formularios = []
+    if pedidos:
+        cursor.execute("""
+            SELECT id, nombre FROM formularios
+            WHERE empresa_id = %s AND id = ANY(%s)
+        """, (empresa_id, pedidos))
+        formularios = [{'id': f[0], 'nombre': f[1]} for f in cursor.fetchall()]
+        if len(formularios) != len(set(pedidos)):
+            avisos.append('Algún formulario indicado no es de tu empresa y '
+                          'se descartó.')
+
+    return {
+        'tipo':             'proyecto',
+        'tipo_proyecto_id': tipo_id,
+        'tipo_nombre':      tipo['nombre'],
+        'nombre':           nombre[:150],
+        'fecha_inicio':     fechas.get('fecha_inicio'),
+        'fecha_fin':        fechas.get('fecha_fin'),
+        'datos':            datos,
+        'detalle':          detalle,
+        'formularios':      formularios,
+    }, avisos
+
 # ──────────────────────────── Conversación ────────────────────────────
 
 def responder(cursor, empresa_id, historial):
@@ -911,6 +1129,31 @@ def responder(cursor, empresa_id, historial):
 
                 return (f'Te propongo este cambio en '
                         f'«{propuesta["nombre_actual"]}».'), propuesta, avisos
+
+            elif nombre == 'ver_tipo_proyecto':
+                mensajes.append({
+                    'role': 'tool',
+                    'tool_call_id': llamada.id,
+                    'content': json.dumps(
+                        ver_tipo_proyecto(cursor, empresa_id,
+                                          args.get('tipo_proyecto_id')),
+                        ensure_ascii=False),
+                })
+
+            elif nombre == 'proponer_proyecto':
+                try:
+                    propuesta, avisos = validar_proyecto(cursor, empresa_id, args)
+                except ValueError as e:
+                    mensajes.append({
+                        'role': 'tool',
+                        'tool_call_id': llamada.id,
+                        'content': json.dumps({'error': str(e)},
+                                              ensure_ascii=False),
+                    })
+                    continue
+
+                return (f'Te propongo el proyecto «{propuesta["nombre"]}».',
+                        propuesta, avisos)
 
             elif nombre == 'proponer_campos':
                 # Se reusa la misma validación con un nombre de relleno:
