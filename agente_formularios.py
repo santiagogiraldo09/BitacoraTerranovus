@@ -81,6 +81,37 @@ def _podar(traza, maximo=4000):
         podada.append(m)
     return podada
 
+def _cerrar_traza(traza):
+    """Responde las tool_calls que quedaron colgando.
+
+    Cuando una herramienta devuelve una propuesta se sale del ciclo de
+    inmediato, así que su tool_call se queda sin mensaje 'tool'.
+    Guardar la traza así hace que el turno siguiente la reenvíe y la
+    API rechace la llamada entera: un assistant con tool_calls DEBE ir
+    seguido de una respuesta por cada id, sin excepción.
+    """
+    respondidos = {m.get('tool_call_id') for m in traza
+                   if m.get('role') == 'tool'}
+    cerrada = []
+
+    for m in traza:
+        cerrada.append(m)
+        if m.get('role') != 'assistant' or not m.get('tool_calls'):
+            continue
+        for t in m['tool_calls']:
+            if t.get('id') in respondidos:
+                continue
+            cerrada.append({
+                'role': 'tool',
+                'tool_call_id': t['id'],
+                'content': json.dumps(
+                    {'resultado': 'Propuesta entregada al usuario. Queda '
+                                  'pendiente de que él la confirme; no la '
+                                  'vuelvas a proponer.'},
+                    ensure_ascii=False),
+            })
+
+    return cerrada
 
 def _mapear_sistema(tipo_campos, cruda, datos_entrantes):
     """Mete el nombre y las fechas de primer nivel en los campos de sistema.
@@ -1114,7 +1145,8 @@ def responder(cursor, empresa_id, historial):
     base = len(mensajes)
 
     def salir(texto, propuesta=None, avisos=None):
-        return texto, propuesta, (avisos or []), _podar(mensajes[base:])
+        return texto, propuesta, (avisos or []), _podar(
+            _cerrar_traza(mensajes[base:]))
 
     ultimo_error = None
 
@@ -1548,7 +1580,7 @@ def _turno(cursor, empresa_id, user_id, texto_usuario):
         if f[1] == 'usuario':
             historial.append({'role': 'user', 'content': f[2] or ''})
             continue
-        historial.extend(f[5] or [])
+        historial.extend(_cerrar_traza(f[5] or []))
         historial.append({'role': 'assistant', 'content': f[2] or ''})
 
     historial.append({'role': 'user', 'content': texto_usuario})
