@@ -14,7 +14,11 @@ fallos: nadie lo nota hasta que alguien decide algo mirándolo.
 
 import json
 
-from agente_formularios import _clave_nombre, _raiz
+# Ojo: NO se importa agente_formularios aquí arriba. Ese módulo carga
+# este al arrancar, así que un import a nivel de módulo cerraría el
+# ciclo y la app no levantaría. Los dos helpers que se comparten
+# (_clave_nombre, _raiz) se importan dentro de las funciones que los
+# usan, igual que campos_para_bi de app.
 
 # ── Vocabulario del tablero ──────────────────────────────────────────
 
@@ -164,6 +168,8 @@ def _buscar_campo(planos, referencia):
     muchos campos se le traspapelan y manda el nombre. Rechazarlo por eso
     sólo gasta una vuelta del ciclo.
     """
+    from agente_formularios import _clave_nombre, _raiz
+
     if referencia in (None, '', []):
         return None
 
@@ -272,6 +278,8 @@ def ver_tablero(cursor, empresa_id, tablero_id):
 
 def validar_tablero(cursor, empresa_id, cruda):
     """Tablero nuevo, o cambio de nombre de uno existente."""
+    from agente_formularios import _clave_nombre
+
     nombre = (cruda.get('nombre') or '').strip()
     if not nombre:
         raise ValueError('El tablero necesita un nombre.')
