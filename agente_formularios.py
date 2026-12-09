@@ -47,10 +47,73 @@ def _raiz(texto):
             return s[:-len(sufijo)]
     return s
 
+def _recortar_historial(mensajes, maximo=None):
+    """Recorta el historial sin partir una secuencia de herramientas.
+
+    Un mensaje 'tool' que pierde el 'assistant' con tool_calls que lo
+    precede hace que la API rechace la llamada entera. Por eso el corte
+    sólo puede caer justo antes de un mensaje del usuario.
+    """
+    maximo = maximo or MAX_HISTORIAL
+    if len(mensajes) <= maximo:
+        return mensajes
+
+    usuarios = [i for i, m in enumerate(mensajes) if m.get('role') == 'user']
+    if not usuarios:
+        return mensajes[-maximo:]
+
+    corte = next((i for i in usuarios if i >= len(mensajes) - maximo),
+                 usuarios[-1])
+    return mensajes[corte:]
+
+
+def _podar(traza, maximo=4000):
+    """Recorta los resultados de herramienta antes de guardarlos.
+
+    El catálogo de un tipo de proyecto grande puede pesar; guardarlo
+    entero en cada turno encarece la conversación sin aportar nada.
+    """
+    podada = []
+    for m in traza:
+        if m.get('role') == 'tool' and len(m.get('content') or '') > maximo:
+            m = dict(m, content=m['content'][:maximo] + '…')
+        podada.append(m)
+    return podada
+
+
+def _mapear_sistema(tipo_campos, cruda, datos_entrantes):
+    """Mete el nombre y las fechas de primer nivel en los campos de sistema.
+
+    El tipo puede traer «Nombre del proyecto» o «Fecha de inicio» como
+    campos de sistema obligatorios. El modelo los manda como parámetros
+    sueltos, no dentro de 'datos', y sin esto se reclaman para siempre:
+    el usuario los da, el agente los vuelve a pedir.
+    """
+    entrantes = dict(datos_entrantes or {})
+
+    for campo in tipo_campos:
+        if not campo.get('es_sistema') or str(campo['id']) in entrantes:
+            continue
+
+        clave = _clave_nombre(campo['nombre'])
+        if 'nombre' in clave:
+            valor = cruda.get('nombre')
+        elif 'inicio' in clave:
+            valor = cruda.get('fecha_inicio')
+        elif 'fin' in clave or 'termina' in clave:
+            valor = cruda.get('fecha_fin')
+        else:
+            continue
+
+        if valor not in (None, '', []):
+            entrantes[str(campo['id'])] = valor
+
+    return entrantes
+
 MODELO = 'gpt-4o'
-MAX_VUELTAS = 4          # tope de idas y vueltas con herramientas
+MAX_VUELTAS = 8          # tope de idas y vueltas con herramientas
 MAX_CAMPOS = 40
-MAX_HISTORIAL = 20       # mensajes que se le pasan al modelo
+MAX_HISTORIAL = 40       # mensajes que se le pasan al modelo (incluye trazas)
 
 
 INSTRUCCIONES = """Eres el asistente de formularios de Bitácora Digital, una \
@@ -889,6 +952,9 @@ def ver_tipo_proyecto(cursor, empresa_id, tipo_id):
             campos.append({
                 'id': d[0], 'nombre': d[1], 'tipo': d[2],
                 'opciones': (d[3] or [])[:20] if isinstance(d[3], list) else [],
+                # Se expone aparte: _mapear_sistema lo necesita para saber
+                # cuáles puede llenar desde los parámetros de primer nivel.
+                'es_sistema': bool(d[4]),
                 # Los de sistema son obligatorios siempre, lo diga o no
                 # la referencia del tipo.
                 'requerido': bool(d[4]) or requeridos.get(cid, False),
@@ -904,10 +970,14 @@ def validar_proyecto(cursor, empresa_id, cruda):
     La validación de los valores es la MISMA de la API: mismos tipos,
     mismas reglas. Se importa en vez de reescribirla para que el agente
     y la API nunca difieran en qué consideran una fecha válida.
+
+    Los errores se acumulan: devolverlos de a uno obliga al modelo a
+    gastar una vuelta por cada campo mal puesto, y con tres o cuatro
+    campos se agota el ciclo antes de acertar.
     """
     from api_publica import _normalizar, _valor_fecha, TIPOS_NO_ACEPTADOS
 
-    avisos = []
+    avisos, errores = [], []
 
     try:
         tipo_id = int(cruda.get('tipo_proyecto_id'))
@@ -930,29 +1000,37 @@ def validar_proyecto(cursor, empresa_id, cruda):
         try:
             fechas[clave] = _valor_fecha(valor)
         except ValueError:
-            raise ValueError(f'La {clave.replace("_", " ")} no tiene un '
-                             f'formato de fecha válido.')
+            errores.append(f'La {clave.replace("_", " ")} no tiene un '
+                           f'formato de fecha válido (usa AAAA-MM-DD).')
 
     if (fechas.get('fecha_inicio') and fechas.get('fecha_fin')
             and fechas['fecha_inicio'] > fechas['fecha_fin']):
-        raise ValueError('La fecha de inicio es posterior a la de fin.')
+        errores.append('La fecha de inicio es posterior a la de fin.')
 
     # ── Los datos del tipo ──
-    por_id = {c['id']: c for c in tipo['campos']}
-    entrantes = cruda.get('datos') or {}
+    # Se indexa por id, por nombre y por raíz: el modelo manda el id casi
+    # siempre, pero cuando el tipo tiene varios campos se le traspapelan
+    # y manda el nombre. Rechazarlo por eso no ayuda a nadie.
+    por_id    = {c['id']: c for c in tipo['campos']}
+    por_clave = {_clave_nombre(c['nombre']): c for c in tipo['campos']}
+    por_raiz  = {_raiz(c['nombre']): c for c in tipo['campos']}
+
+    entrantes = _mapear_sistema(tipo['campos'], cruda, cruda.get('datos'))
     datos, detalle = {}, []
 
     for clave, valor in entrantes.items():
+        campo = None
         try:
-            cid = int(clave)
+            campo = por_id.get(int(clave))
         except (TypeError, ValueError):
-            avisos.append(f'Se descartó «{clave}»: no es un id de campo.')
-            continue
+            pass
+        if campo is None:
+            campo = (por_clave.get(_clave_nombre(clave))
+                     or por_raiz.get(_raiz(clave)))
 
-        campo = por_id.get(cid)
-        if not campo:
-            avisos.append(f'Se descartó el campo {cid}: no pertenece a este '
-                          f'tipo de proyecto.')
+        if campo is None:
+            avisos.append(f'Se descartó «{clave}»: no corresponde a ningún '
+                          f'campo de este tipo de proyecto.')
             continue
         if campo['tipo'] in TIPOS_NO_ACEPTADOS:
             avisos.append(f'«{campo["nombre"]}» es de tipo {campo["tipo"]} y '
@@ -962,20 +1040,28 @@ def validar_proyecto(cursor, empresa_id, cruda):
             continue
 
         try:
-            datos[str(cid)] = _normalizar(
+            datos[str(campo['id'])] = _normalizar(
                 {'tipo': campo['tipo'], 'opciones': campo['opciones'],
                  'configuracion': {}}, valor)
             detalle.append({'nombre': campo['nombre'],
-                            'valor': str(datos[str(cid)])[:120]})
+                            'valor': str(datos[str(campo['id'])])[:120]})
         except ValueError as e:
-            raise ValueError(f'«{campo["nombre"]}»: {e}')
+            errores.append(f'«{campo["nombre"]}»: {e}')
 
-    faltantes = [c['nombre'] for c in tipo['campos']
+    faltantes = [c for c in tipo['campos']
                  if c['requerido'] and c['tipo'] not in TIPOS_NO_ACEPTADOS
                  and str(c['id']) not in datos]
     if faltantes:
-        raise ValueError('Faltan datos obligatorios de este tipo de '
-                         'proyecto: ' + ', '.join(faltantes) + '.')
+        # El mensaje le dice al modelo exactamente cómo reintentar. Un
+        # «faltan datos» a secas lo deja adivinando y repitiendo la misma
+        # llamada hasta agotar las vueltas.
+        llaves = ', '.join(f'"{c["id"]}" ({c["nombre"]})' for c in faltantes)
+        errores.append('Faltan datos obligatorios. Vuelve a llamar '
+                       'proponer_proyecto poniéndolos DENTRO de «datos», '
+                       'con el id como llave: ' + llaves + '.')
+
+    if errores:
+        raise ValueError(' '.join(errores))
 
     # ── Formularios a asignar ──
     pedidos = [int(f) for f in (cruda.get('formularios') or [])
@@ -1008,14 +1094,23 @@ def validar_proyecto(cursor, empresa_id, cruda):
 def responder(cursor, empresa_id, historial):
     """Una vuelta del asistente.
 
-    'historial' son los mensajes previos en formato OpenAI. Devuelve
-    (texto, propuesta, avisos); la propuesta puede ser None.
+    'historial' son los mensajes previos en formato OpenAI, incluidas las
+    llamadas a herramientas de turnos anteriores. Devuelve
+    (texto, propuesta, avisos, traza). La traza es lo que hay que guardar
+    para que el turno siguiente no empiece a ciegas: sin ella el modelo
+    pierde los ids del tipo de proyecto y vuelve a pedir lo que ya tiene.
     """
     from app import openai_client
 
     mensajes = [{'role': 'system',
                  'content': INSTRUCCIONES + _catalogo(cursor, empresa_id)}]
-    mensajes += historial[-MAX_HISTORIAL:]
+    mensajes += _recortar_historial(historial)
+    base = len(mensajes)
+
+    def salir(texto, propuesta=None, avisos=None):
+        return texto, propuesta, (avisos or []), _podar(mensajes[base:])
+
+    ultimo_error = None
 
     for _ in range(MAX_VUELTAS):
         respuesta = openai_client.chat.completions.create(
@@ -1027,7 +1122,7 @@ def responder(cursor, empresa_id, historial):
         mensaje = respuesta.choices[0].message
 
         if not mensaje.tool_calls:
-            return (mensaje.content or '').strip(), None, []
+            return salir((mensaje.content or '').strip())
 
         # El historial que vuelve al modelo debe incluir su propia
         # llamada; si no, en la siguiente vuelta no sabe qué pidió.
@@ -1049,150 +1144,98 @@ def responder(cursor, empresa_id, historial):
             except json.JSONDecodeError:
                 args = {}
 
-            if nombre == 'buscar_campos':
-                resultado = buscar_campos(cursor, empresa_id,
-                                          args.get('terminos'))
+            def responder_tool(payload):
                 mensajes.append({
                     'role': 'tool',
                     'tool_call_id': llamada.id,
-                    'content': json.dumps({'campos': resultado},
-                                          ensure_ascii=False),
+                    'content': json.dumps(payload, ensure_ascii=False),
                 })
 
-            elif nombre == 'proponer_formulario':
+            if nombre == 'buscar_campos':
+                responder_tool({'campos': buscar_campos(
+                    cursor, empresa_id, args.get('terminos'))})
+
+            elif nombre == 'ver_formulario':
+                responder_tool(ver_formulario(cursor, empresa_id,
+                                              args.get('formulario_id')))
+
+            elif nombre == 'ver_campo':
+                responder_tool(ver_campo(cursor, empresa_id,
+                                         args.get('campo_id')))
+
+            elif nombre == 'ver_tipo_proyecto':
+                responder_tool(ver_tipo_proyecto(
+                    cursor, empresa_id, args.get('tipo_proyecto_id')))
+
+            elif nombre in ('proponer_formulario', 'proponer_edicion',
+                            'proponer_edicion_campo', 'proponer_proyecto',
+                            'proponer_campos'):
+                print(f'[AGENTE] {nombre} args: '
+                      f'{json.dumps(args, ensure_ascii=False)[:1500]}')
                 try:
-                    propuesta, avisos = validar_propuesta(cursor, empresa_id, args)
+                    if nombre == 'proponer_formulario':
+                        propuesta, avisos = validar_propuesta(
+                            cursor, empresa_id, args)
+                        texto = (f'Te propongo «{propuesta["nombre"]}» con '
+                                 f'{len(propuesta["campos"])} campos: '
+                                 f'{propuesta["reusados"]} que ya tenías y '
+                                 f'{propuesta["nuevos"]} nuevos.')
+
+                    elif nombre == 'proponer_edicion':
+                        propuesta, avisos = validar_edicion(
+                            cursor, empresa_id, args)
+                        texto = (f'Te propongo dejar «{propuesta["nombre"]}» '
+                                 f'con {len(propuesta["campos"])} campos.')
+
+                    elif nombre == 'proponer_edicion_campo':
+                        propuesta, avisos = validar_edicion_campo(
+                            cursor, empresa_id, args)
+                        texto = (f'Te propongo este cambio en '
+                                 f'«{propuesta["nombre_actual"]}».')
+
+                    elif nombre == 'proponer_proyecto':
+                        propuesta, avisos = validar_proyecto(
+                            cursor, empresa_id, args)
+                        texto = f'Te propongo el proyecto «{propuesta["nombre"]}».'
+
+                    else:   # proponer_campos
+                        # Se reusa la misma validación con un nombre de
+                        # relleno: las reglas de tipos y duplicados son
+                        # idénticas.
+                        propuesta, avisos = validar_propuesta(
+                            cursor, empresa_id,
+                            {'nombre': 'campos',
+                             'campos': [dict(c, accion='crear')
+                                        for c in (args.get('campos') or [])]})
+                        propuesta['tipo'] = 'campos'
+                        propuesta.pop('nombre', None)
+                        if propuesta['nuevos'] == 0:
+                            return salir('Todos esos campos ya existen en tu '
+                                         'empresa, así que no hace falta '
+                                         'crear ninguno.', None, avisos)
+                        texto = (f'Te propongo crear {propuesta["nuevos"]} '
+                                 f'campo'
+                                 f'{"s" if propuesta["nuevos"] != 1 else ""}.')
+
                 except ValueError as e:
                     # Se le devuelve el error al modelo para que corrija
                     # en la siguiente vuelta, en vez de fallar de plano.
-                    mensajes.append({
-                        'role': 'tool',
-                        'tool_call_id': llamada.id,
-                        'content': json.dumps({'error': str(e)},
-                                              ensure_ascii=False),
-                    })
+                    ultimo_error = str(e)
+                    print(f'[AGENTE] rechazo en {nombre}: {ultimo_error}')
+                    responder_tool({'error': ultimo_error})
                     continue
 
-                texto = (f'Te propongo «{propuesta["nombre"]}» con '
-                         f'{len(propuesta["campos"])} campos: '
-                         f'{propuesta["reusados"]} que ya tenías y '
-                         f'{propuesta["nuevos"]} nuevos.')
-                return texto, propuesta, avisos
-
-            elif nombre == 'ver_formulario':
-                mensajes.append({
-                    'role': 'tool',
-                    'tool_call_id': llamada.id,
-                    'content': json.dumps(
-                        ver_formulario(cursor, empresa_id,
-                                       args.get('formulario_id')),
-                        ensure_ascii=False),
-                })
-
-            elif nombre == 'proponer_edicion':
-                try:
-                    propuesta, avisos = validar_edicion(cursor, empresa_id, args)
-                except ValueError as e:
-                    mensajes.append({
-                        'role': 'tool',
-                        'tool_call_id': llamada.id,
-                        'content': json.dumps({'error': str(e)},
-                                              ensure_ascii=False),
-                    })
-                    continue
-
-                texto = (f'Te propongo dejar «{propuesta["nombre"]}» con '
-                         f'{len(propuesta["campos"])} campos.')
-                return texto, propuesta, avisos
-
-            elif nombre == 'ver_campo':
-                mensajes.append({
-                    'role': 'tool',
-                    'tool_call_id': llamada.id,
-                    'content': json.dumps(
-                        ver_campo(cursor, empresa_id, args.get('campo_id')),
-                        ensure_ascii=False),
-                })
-
-            elif nombre == 'proponer_edicion_campo':
-                try:
-                    propuesta, avisos = validar_edicion_campo(
-                        cursor, empresa_id, args)
-                except ValueError as e:
-                    mensajes.append({
-                        'role': 'tool',
-                        'tool_call_id': llamada.id,
-                        'content': json.dumps({'error': str(e)},
-                                              ensure_ascii=False),
-                    })
-                    continue
-
-                return (f'Te propongo este cambio en '
-                        f'«{propuesta["nombre_actual"]}».'), propuesta, avisos
-
-            elif nombre == 'ver_tipo_proyecto':
-                mensajes.append({
-                    'role': 'tool',
-                    'tool_call_id': llamada.id,
-                    'content': json.dumps(
-                        ver_tipo_proyecto(cursor, empresa_id,
-                                          args.get('tipo_proyecto_id')),
-                        ensure_ascii=False),
-                })
-
-            elif nombre == 'proponer_proyecto':
-                try:
-                    propuesta, avisos = validar_proyecto(cursor, empresa_id, args)
-                except ValueError as e:
-                    mensajes.append({
-                        'role': 'tool',
-                        'tool_call_id': llamada.id,
-                        'content': json.dumps({'error': str(e)},
-                                              ensure_ascii=False),
-                    })
-                    continue
-
-                return (f'Te propongo el proyecto «{propuesta["nombre"]}».',
-                        propuesta, avisos)
-
-            elif nombre == 'proponer_campos':
-                # Se reusa la misma validación con un nombre de relleno:
-                # las reglas de tipos y de duplicados son idénticas.
-                try:
-                    propuesta, avisos = validar_propuesta(
-                        cursor, empresa_id,
-                        {'nombre': 'campos',
-                         'campos': [dict(c, accion='crear')
-                                    for c in (args.get('campos') or [])]})
-                except ValueError as e:
-                    mensajes.append({
-                        'role': 'tool',
-                        'tool_call_id': llamada.id,
-                        'content': json.dumps({'error': str(e)},
-                                              ensure_ascii=False),
-                    })
-                    continue
-
-                propuesta['tipo'] = 'campos'
-                propuesta.pop('nombre', None)
-
-                if propuesta['nuevos'] == 0:
-                    return ('Todos esos campos ya existen en tu empresa, '
-                            'así que no hace falta crear ninguno.'), None, avisos
-
-                texto = (f'Te propongo crear {propuesta["nuevos"]} '
-                         f'campo{"s" if propuesta["nuevos"] != 1 else ""}.')
-                return texto, propuesta, avisos
+                return salir(texto, propuesta, avisos)
 
             else:
-                mensajes.append({
-                    'role': 'tool',
-                    'tool_call_id': llamada.id,
-                    'content': json.dumps({'error': 'herramienta desconocida'}),
-                })
+                responder_tool({'error': 'herramienta desconocida'})
 
-    return ('No logré armar el formulario con lo que me diste. '
-            '¿Puedes describirlo de otra forma?'), None, []
+    # Agotadas las vueltas. Decirle al usuario qué falló concretamente
+    # vale mucho más que un «no pude»: casi siempre puede corregirlo él.
+    if ultimo_error:
+        return salir(f'No pude completarlo. {ultimo_error}')
+    return salir('No logré armar el formulario con lo que me diste. '
+                 '¿Puedes describirlo de otra forma?')
 
 
 # ──────────────────────── Creación confirmada ────────────────────────
@@ -1414,7 +1457,7 @@ def _conversacion_activa(cursor, empresa_id, user_id, crear=True):
 
 def _mensajes(cursor, conversacion_id):
     cursor.execute("""
-        SELECT id, rol, contenido, propuesta, creado_en
+        SELECT id, rol, contenido, propuesta, creado_en, traza
         FROM agente_mensajes
         WHERE conversacion_id = %s
         ORDER BY creado_en, id
@@ -1439,18 +1482,30 @@ def _turno(cursor, empresa_id, user_id, texto_usuario):
         VALUES (%s, 'usuario', %s)
     """, (conv_id, texto_usuario))
 
-    historial = [{'role': 'user' if f[1] == 'usuario' else 'assistant',
-                  'content': f[2] or ''} for f in previos]
+    # La traza se intercala ANTES del texto del asistente: así el modelo
+    # vuelve a ver qué herramientas llamó y qué le respondieron. Sin esto
+    # cada turno arranca de cero y repite preguntas ya contestadas.
+    historial = []
+    for f in previos:
+        if f[1] == 'usuario':
+            historial.append({'role': 'user', 'content': f[2] or ''})
+            continue
+        historial.extend(f[5] or [])
+        historial.append({'role': 'assistant', 'content': f[2] or ''})
+
     historial.append({'role': 'user', 'content': texto_usuario})
 
-    respuesta, propuesta, avisos = responder(cursor, empresa_id, historial)
+    respuesta, propuesta, avisos, traza = responder(cursor, empresa_id,
+                                                    historial)
 
     cursor.execute("""
         INSERT INTO agente_mensajes
-            (conversacion_id, rol, contenido, propuesta)
-        VALUES (%s, 'asistente', %s, %s::jsonb)
+            (conversacion_id, rol, contenido, propuesta, traza)
+        VALUES (%s, 'asistente', %s, %s::jsonb, %s::jsonb)
         RETURNING id
-    """, (conv_id, respuesta, json.dumps(propuesta) if propuesta else None))
+    """, (conv_id, respuesta,
+          json.dumps(propuesta) if propuesta else None,
+          json.dumps(traza) if traza else None))
     mensaje_id = cursor.fetchone()[0]
 
     if not previos:
