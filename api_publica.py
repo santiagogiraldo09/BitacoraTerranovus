@@ -682,6 +682,38 @@ def obtener_registro(registro_id):
     }})
 
 
+def autenticar_clave(cursor, token):
+    """Resuelve una clave de API. None si no sirve.
+
+    Separada del decorador porque el servidor MCP tiene un solo
+    endpoint para herramientas con alcances distintos: no puede
+    decorarse por alcance. Tu documento de diseño advierte que un
+    chequeo repetido en treinta rutas termina faltando en una, así
+    que el decorador debe llamar a ESTA función, no tener su copia.
+    """
+    if not token or not token.startswith('bitk_'):
+        return None
+
+    huella = hashlib.sha256(token.encode()).hexdigest()
+
+    cursor.execute("""
+        SELECT id, empresa_id, alcances, proyectos
+        FROM api_keys
+        WHERE hash = %s
+          AND revocada_en IS NULL
+          AND (expira_en IS NULL OR expira_en > now())
+    """, (huella,))
+    fila = cursor.fetchone()
+    if not fila:
+        return None
+
+    cursor.execute("""
+        UPDATE api_keys SET ultimo_uso_en = now() WHERE id = %s
+    """, (fila[0],))
+
+    return {'id': fila[0], 'empresa_id': fila[1],
+            'alcances': fila[2] or [], 'proyectos': fila[3] or None}
+
 # ══════════════════════════════════════════════════════════════════════
 #  Administración de claves — autenticada por SESIÓN, no por clave.
 #  Vive en otro blueprint a propósito: son dos modelos de autenticación

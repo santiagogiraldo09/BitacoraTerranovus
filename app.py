@@ -10289,6 +10289,9 @@ from resumen_ia import resumen_bp
 app.register_blueprint(resumen_bp)
 from agente_formularios import agente_bp
 app.register_blueprint(agente_bp)
+from mcp_servidor import mcp_bp
+app.register_blueprint(mcp_bp)
+
 
 from synchro import synchro_bp
 app.register_blueprint(synchro_bp)
