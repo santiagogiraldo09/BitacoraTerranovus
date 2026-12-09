@@ -15,13 +15,15 @@
     var panel, caja, texto, btnEnviar, btnBurbuja;
     var ocupado = false;
 
-    var SALUDO = 'Soy el asistente de formularios. Descríbeme qué necesitas ' +
+    var SALUDO = 'Soy el asistente de Bitácora. Descríbeme qué necesitas ' +
                  'registrar y te armo el formulario, reutilizando los campos ' +
                  'que tu empresa ya tiene.\n\n' +
-                 'También puedes adjuntar un formato que ya uses —Excel, ' +
-                 'Word, PDF o una foto del papel— y lo leo por ti.\n\n' +
-                 'Sólo sé de formularios: no consulto registros ni genero ' +
-                 'informes.';
+                 'También creo proyectos, tableros y gráficos: dime algo como ' +
+                 '«una torta de horas de paro por causa en el tablero de ' +
+                 'Mantenimiento».\n\n' +
+                 'Puedes adjuntar un formato que ya uses —Excel, Word, PDF o ' +
+                 'una foto del papel— y lo leo por ti.\n\n' +
+                 'No consulto registros ni genero informes.';
 
     var MAX_MB = 10;
 
@@ -40,6 +42,12 @@
         seleccion: 'selección múltiple', seleccion_unica: 'selección',
         adjunto: 'adjunto', booleano: 'sí/no',
         moneda: 'moneda', porcentaje: 'porcentaje'
+    };
+
+    var NOMBRE_GRAFICO = {
+        barras:   'Barras', linea: 'Línea temporal', dona: 'Dona',
+        pareto:   'Pareto (80/20)', tarjetas: 'Tarjetas',
+        tabla:    'Tabla de datos'
     };
 
     function alFinal() { caja.scrollTop = caja.scrollHeight; }
@@ -113,6 +121,89 @@
             div.querySelector('.ag-crear')
                .addEventListener('click', function () {
                    crear(mensajeId, this, true);
+               });
+
+            caja.appendChild(div);
+            alFinal();
+            return;
+        }
+
+        // ── Tableros y gráficos ──
+        // No tienen lista de campos: lo que el usuario revisa antes de
+        // confirmar es qué se va a graficar y en qué tablero cae.
+        var esTablero = propuesta.tipo === 'tablero';
+        var esGrafico = propuesta.tipo === 'grafico' ||
+                        propuesta.tipo === 'editar_grafico';
+
+        if (esTablero || esGrafico) {
+            var tituloBI, resumenBI, filasBI, botonBI;
+
+            if (esTablero) {
+                var renombra = propuesta.accion === 'renombrar';
+                tituloBI  = esc(propuesta.nombre);
+                resumenBI = renombra
+                    ? 'Cambio de nombre'
+                    : 'Tablero nuevo, sin gráficos todavía';
+                filasBI = renombra
+                    ? '<div class="ag-campo">' +
+                        '<span class="ag-tag nuevo">nombre</span>' +
+                        '<span>' + esc(propuesta.nombre_actual) + ' → ' +
+                        esc(propuesta.nombre) + '</span></div>'
+                    : '';
+                botonBI = renombra ? 'Renombrar tablero' : 'Crear tablero';
+
+            } else {
+                var editando = propuesta.tipo === 'editar_grafico';
+
+                tituloBI = esc(propuesta.titulo);
+                if (editando && propuesta.titulo_anterior &&
+                    propuesta.titulo_anterior !== propuesta.titulo) {
+                    tituloBI += ' <span class="ag-antes">antes: ' +
+                                esc(propuesta.titulo_anterior) + '</span>';
+                }
+
+                resumenBI = esc(NOMBRE_GRAFICO[propuesta.tipo_grafico] ||
+                                propuesta.tipo_grafico) +
+                            ' · en «' + esc(propuesta.tablero_nombre) + '»' +
+                            (propuesta.tablero_nuevo ? ' (tablero nuevo)' : '');
+
+                // El resumen lo arma el servidor en prosa: "Suma de Horas
+                // de paro por Causa". Es lo único que de verdad hay que
+                // leer para saber si el agente entendió bien.
+                filasBI = '<div class="ag-campo">' +
+                            '<span class="ag-tag ' +
+                              (editando ? 'conserva' : 'nuevo') + '">muestra</span>' +
+                            '<span>' + esc(propuesta.resumen) + '</span></div>';
+
+                if (editando && propuesta.tipo_anterior &&
+                    propuesta.tipo_anterior !== propuesta.tipo_grafico) {
+                    filasBI += '<div class="ag-campo">' +
+                                 '<span class="ag-tag quita">tipo</span>' +
+                                 '<span>' +
+                                   esc(NOMBRE_GRAFICO[propuesta.tipo_anterior] ||
+                                       propuesta.tipo_anterior) + ' → ' +
+                                   esc(NOMBRE_GRAFICO[propuesta.tipo_grafico] ||
+                                       propuesta.tipo_grafico) +
+                                 '</span></div>';
+                }
+
+                botonBI = editando ? 'Guardar cambios' : 'Crear gráfico';
+            }
+
+            div.innerHTML =
+                '<h5>' + tituloBI + '</h5>' +
+                '<div class="ag-resumen">' + resumenBI + '</div>' +
+                (filasBI ? '<div class="ag-campos">' + filasBI + '</div>' : '') +
+                ((avisos && avisos.length)
+                    ? '<div class="ag-avisos">' + avisos.map(function (a) {
+                          return '<div>' + esc(a) + '</div>'; }).join('') +
+                      '</div>'
+                    : '') +
+                '<button class="ag-crear">' + botonBI + '</button>';
+
+            div.querySelector('.ag-crear')
+               .addEventListener('click', function () {
+                   crear(mensajeId, this, propuesta.tipo === 'editar_grafico');
                });
 
             caja.appendChild(div);
@@ -367,9 +458,15 @@
         }
     }
 
-    async function crear(mensajeId, boton, esEdicion, textoOriginal) {
+    async function crear(mensajeId, boton, esEdicion) {
+        // Se guarda la etiqueta real del botón: si falla, hay que
+        // devolverlo a lo que decía. Antes volvía siempre a "Crear
+        // formulario", aunque fuera un proyecto o un tablero.
+        var etiquetaOriginal = boton.textContent;
+
         boton.disabled = true;
         boton.textContent = esEdicion ? 'Guardando…' : 'Creando…';
+
         try {
             var res = await fetch('/api/agente/crear', {
                 method:  'POST',
@@ -380,13 +477,27 @@
 
             if (!data.success) {
                 boton.disabled = false;
-                boton.textContent = 'Crear formulario';
+                boton.textContent = etiquetaOriginal;
                 pintarMensaje('asistente', data.error || 'No se pudo crear.');
                 return;
             }
 
-            // Un proyecto no vive en Configuración: va a la lista de
-            // proyectos, que es otra página.
+            // Tableros y gráficos viven en Analítica, no en Configuración.
+            // Se abre el tablero directamente: un gráfico sin verlo
+            // dibujado no le dice nada a nadie.
+            if (data.tipo === 'tablero' || data.tipo === 'grafico') {
+                boton.textContent = data.tipo === 'tablero'
+                    ? 'Tablero listo' : 'Gráfico listo';
+                pintarMensaje('asistente',
+                    'Listo. Te llevo al tablero para que lo veas.');
+                setTimeout(function () {
+                    window.location.href = '/analitica/tablero/' + data.tablero_id;
+                }, 1200);
+                return;
+            }
+
+            // Un proyecto tampoco vive en Configuración: va a la lista
+            // de proyectos, que es otra página.
             if (data.tipo === 'proyecto') {
                 boton.textContent = 'Proyecto creado';
                 pintarMensaje('asistente',
@@ -397,11 +508,11 @@
                 return;
             }
 
-            var aCampos  = data.tipo === 'campos' || data.tipo === 'campo';
-            var seccion  = aCampos ? 'campos' : 'formularios';
-            var recargar = aCampos ? 'cargarCampos' : 'cargarFormularios';
+            var aCampos    = data.tipo === 'campos' || data.tipo === 'campo';
+            var seccion    = aCampos ? 'campos' : 'formularios';
+            var recargar   = aCampos ? 'cargarCampos' : 'cargarFormularios';
             var soloCampos = data.tipo === 'campos';
-            
+
             boton.textContent = soloCampos ? 'Campos creados'
                               : esEdicion  ? 'Cambios guardados'
                                            : 'Formulario creado';
@@ -430,7 +541,7 @@
 
         } catch (e) {
             boton.disabled = false;
-            boton.textContent = 'Crear formulario';
+            boton.textContent = etiquetaOriginal;
             pintarMensaje('asistente', 'Se perdió la conexión.');
         }
     }
