@@ -1236,6 +1236,96 @@ def bi_listar_tableros():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+def campos_para_bi(cursor, empresa_id, formulario_id):
+    """Campos graficables de un formulario: sueltos y los de grupos.
+
+    Separada de la vista porque la necesitan dos clientes: el modal del
+    tablero por HTTP, y el asistente de formularios, que corre con el
+    cursor de su propia transacción. Con dos copias, tarde o temprano
+    ofrecerían campos distintos sobre el mismo formulario.
+
+    Levanta ValueError si el formulario no es de la empresa. El filtro
+    va aquí, no en la vista: es la frontera real, y el asistente entra
+    por otra puerta.
+    """
+    cursor.execute("""
+        SELECT campos FROM formularios
+        WHERE id = %s AND empresa_id = %s
+    """, (formulario_id, empresa_id))
+    row = cursor.fetchone()
+    if not row:
+        raise ValueError('Formulario no encontrado')
+
+    campos_raw = row[0] or []
+
+    todos_ids = [
+        item['id'] for item in campos_raw
+        if isinstance(item, dict) and 'id' in item
+    ]
+
+    campos_info = {}
+    if todos_ids:
+        cursor.execute("""
+            SELECT id, nombre, tipo, opciones FROM campos_globales WHERE id = ANY(%s)
+        """, (todos_ids,))
+        for r in cursor.fetchall():
+            opciones = r[3] or []
+            # Detectar si tiene valor asociado (opciones con izquierda/derecha)
+            con_valor = (
+                len(opciones) > 0 and
+                isinstance(opciones[0], dict) and
+                'izquierda' in opciones[0]
+            )
+            campos_info[str(r[0])] = {
+                'nombre':    r[1],
+                'tipo':      r[2],
+                'con_valor': con_valor
+            }
+
+    sueltos = []
+    grupos  = []
+    grupo_actual = None
+
+    for item in campos_raw:
+        if not isinstance(item, dict):
+            continue
+
+        if item.get('tipo') == 'fin_grupo':
+            if grupo_actual and grupo_actual['campos']:
+                grupos.append(grupo_actual)
+            grupo_actual = None
+            continue
+
+        if item.get('tipo') == 'grupo':
+            if grupo_actual and grupo_actual['campos']:
+                grupos.append(grupo_actual)
+            grupo_actual = {
+                'gid':    item.get('gid'),
+                'nombre': item.get('nombre'),
+                'campos': []
+            }
+        elif 'id' in item:
+            cid  = str(item['id'])
+            info = campos_info.get(cid)
+            if not info:
+                continue
+            campo = {
+                'id':        cid,
+                'nombre':    info['nombre'],
+                'tipo':      info['tipo'],
+                'con_valor': info['con_valor']
+            }
+            if grupo_actual is not None:
+                grupo_actual['campos'].append(campo)
+            else:
+                sueltos.append(campo)
+
+    if grupo_actual and grupo_actual['campos']:
+        grupos.append(grupo_actual)
+
+    return {'sueltos': sueltos, 'grupos': grupos}
+
+
 @app.route('/api/bi/campos')
 def bi_campos():
     if 'user_id' not in session:
@@ -1247,83 +1337,11 @@ def bi_campos():
 
     try:
         with db_connection() as (conn, cursor):
-            cursor.execute("""
-                SELECT campos FROM formularios
-                WHERE id = %s AND empresa_id = %s
-            """, (formulario_id, session.get('empresa_id')))
-            row = cursor.fetchone()
-            if not row:
-                return jsonify({'error': 'Formulario no encontrado'}), 404
-
-            campos_raw = row[0] or []
-
-            todos_ids = [
-                item['id'] for item in campos_raw
-                if isinstance(item, dict) and 'id' in item
-            ]
-
-            campos_info = {}
-            if todos_ids:
-                cursor.execute("""
-                    SELECT id, nombre, tipo, opciones FROM campos_globales WHERE id = ANY(%s)
-                """, (todos_ids,))
-                for r in cursor.fetchall():
-                    opciones = r[3] or []
-                    # Detectar si tiene valor asociado (opciones con izquierda/derecha)
-                    con_valor = (
-                        len(opciones) > 0 and
-                        isinstance(opciones[0], dict) and
-                        'izquierda' in opciones[0]
-                    )
-                    campos_info[str(r[0])] = {
-                        'nombre':    r[1],
-                        'tipo':      r[2],
-                        'con_valor': con_valor
-                    }
-
-        sueltos = []
-        grupos  = []
-        grupo_actual = None
-
-        for item in campos_raw:
-            if not isinstance(item, dict):
-                continue
-
-            if item.get('tipo') == 'fin_grupo':
-                if grupo_actual and grupo_actual['campos']:
-                    grupos.append(grupo_actual)
-                grupo_actual = None
-                continue
-
-            if item.get('tipo') == 'grupo':
-                if grupo_actual and grupo_actual['campos']:
-                    grupos.append(grupo_actual)
-                grupo_actual = {
-                    'gid':    item.get('gid'),
-                    'nombre': item.get('nombre'),
-                    'campos': []
-                }
-            elif 'id' in item:
-                cid  = str(item['id'])
-                info = campos_info.get(cid)
-                if not info:
-                    continue
-                campo = {
-                    'id':        cid,
-                    'nombre':    info['nombre'],
-                    'tipo':      info['tipo'],
-                    'con_valor': info['con_valor']   # ← nuevo
-                }
-                if grupo_actual is not None:
-                    grupo_actual['campos'].append(campo)
-                else:
-                    sueltos.append(campo)
-
-        if grupo_actual and grupo_actual['campos']:
-            grupos.append(grupo_actual)
-
-        return jsonify({'sueltos': sueltos, 'grupos': grupos})
-
+            return jsonify(campos_para_bi(cursor,
+                                          session.get('empresa_id'),
+                                          formulario_id))
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 404
     except Exception as e:
         print(f"Error en bi_campos: {e}")
         return jsonify({'error': str(e)}), 500

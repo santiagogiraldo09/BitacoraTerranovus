@@ -10,6 +10,7 @@ el administrador la confirma y ahí sí se crea todo, en una operación.
 
 import json
 import unicodedata
+import agente_graficos as graficos
 
 from flask import Blueprint, jsonify, request, session
 
@@ -119,10 +120,10 @@ MAX_HISTORIAL = 40       # mensajes que se le pasan al modelo (incluye trazas)
 INSTRUCCIONES = """Eres el asistente de formularios de Bitácora Digital, una \
 aplicación donde se registra lo que pasa en obras y plantas de producción.
 
-Haces cinco cosas: armar formularios nuevos, crear campos globales sueltos, \
+Haces siete cosas: armar formularios nuevos, crear campos globales sueltos, \
 modificar formularios que ya existen, corregir el nombre o las opciones de un \
-campo global, y crear proyectos. No creas ni cambias registros y no consultas \
-datos. No \
+campo global, crear proyectos, crear y renombrar tableros, y crear y editar \
+gráficos en un tablero. No creas ni cambias registros y no consultas datos. No \
 consultas registros, no generas informes y no respondes preguntas sobre los \
 datos de la empresa. Si te piden algo de eso, dilo en una frase y ofrece lo \
 que sí puedes hacer.
@@ -466,7 +467,9 @@ HERRAMIENTAS = [
     },
 ]
 
-
+# Las de tableros y gráficos viven en su propio módulo: este archivo ya
+# es largo y las dos mitades no comparten nada más que el ciclo.
+HERRAMIENTAS += graficos.HERRAMIENTAS_BI
 
 # ──────────────────────────── Herramientas ────────────────────────────
 
@@ -1103,7 +1106,10 @@ def responder(cursor, empresa_id, historial):
     from app import openai_client
 
     mensajes = [{'role': 'system',
-                 'content': INSTRUCCIONES + _catalogo(cursor, empresa_id)}]
+                 'content': (INSTRUCCIONES
+                             + graficos.INSTRUCCIONES_BI
+                             + _catalogo(cursor, empresa_id)
+                             + graficos.catalogo_bi(cursor, empresa_id))}]
     mensajes += _recortar_historial(historial)
     base = len(mensajes)
 
@@ -1228,8 +1234,31 @@ def responder(cursor, empresa_id, historial):
                 return salir(texto, propuesta, avisos)
 
             else:
-                responder_tool({'error': 'herramienta desconocida'})
+                # Las herramientas de tableros y gráficos viven en otro
+                # módulo. Se consultan aquí, al final: si tampoco son
+                # suyas, entonces sí es una herramienta desconocida.
+                manejado = graficos.ejecutar(cursor, empresa_id, nombre, args)
 
+                if manejado is None:
+                    responder_tool({'error': 'herramienta desconocida'})
+
+                elif manejado[0] == 'tool':
+                    # Consulta: el resultado vuelve al modelo y sigue.
+                    responder_tool(manejado[1])
+
+                else:
+                    _, texto, propuesta, avisos_bi = manejado
+
+                    if propuesta is None:
+                        # Falló la validación: se le devuelve el error
+                        # para que corrija en la siguiente vuelta.
+                        ultimo_error = texto
+                        print(f'[AGENTE] rechazo en {nombre}: {texto}')
+                        responder_tool({'error': texto})
+                    else:
+                        print(f'[AGENTE] {nombre} args: '
+                              f'{json.dumps(args, ensure_ascii=False)[:1500]}')
+                        return salir(texto, propuesta, avisos_bi)
     # Agotadas las vueltas. Decirle al usuario qué falló concretamente
     # vale mucho más que un «no pude»: casi siempre puede corregirlo él.
     if ultimo_error:
@@ -1246,6 +1275,13 @@ def crear_desde_propuesta(cursor, empresa_id, user_id, propuesta):
     Es el único punto que escribe. Va todo en la misma transacción: o
     queda el formulario completo, o no queda nada a medias.
     """
+
+    # Tableros y gráficos: el módulo devuelve None si la propuesta no es
+    # suya, así que el resto de la función sigue igual.
+    resultado_bi = graficos.crear(cursor, empresa_id, user_id, propuesta)
+    if resultado_bi is not None:
+        return resultado_bi
+
     # Campos sueltos: se crean y se acaba ahí, sin formulario.
     if propuesta.get('tipo') == 'campos':
         creados = 0
