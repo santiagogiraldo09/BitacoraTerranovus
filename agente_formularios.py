@@ -1434,8 +1434,30 @@ def _solo_admin():
     return None
 
 
+# Una conversación abierta no caduca sola: el usuario vuelve a los tres
+# días y retoma un hilo cuyo contexto ya no recuerda. Pasado este tiempo
+# sin mensajes, se cierra y se empieza limpio.
+HORAS_INACTIVIDAD = 12
+
+
 def _conversacion_activa(cursor, empresa_id, user_id, crear=True):
-    """La conversación abierta del usuario, o una nueva."""
+    """La conversación abierta del usuario, o una nueva.
+
+    Primero se cierran las que llevan demasiado tiempo quietas: arrastrar
+    el contexto de ayer hace que el agente responda a lo que ya no se le
+    está preguntando, y ahora además arrastra las trazas de herramientas.
+    """
+    cursor.execute("""
+        UPDATE agente_conversaciones c
+        SET cerrado_en = now()
+        WHERE c.empresa_id = %s AND c.user_id = %s AND c.cerrado_en IS NULL
+          AND coalesce(
+                (SELECT max(m.creado_en) FROM agente_mensajes m
+                 WHERE m.conversacion_id = c.id),
+                c.creado_en
+              ) < now() - (%s || ' hours')::interval
+    """, (empresa_id, user_id, HORAS_INACTIVIDAD))
+
     cursor.execute("""
         SELECT id FROM agente_conversaciones
         WHERE empresa_id = %s AND user_id = %s AND cerrado_en IS NULL
