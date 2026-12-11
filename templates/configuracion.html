@@ -797,9 +797,7 @@
                         </div>
                         <h4 class="integracion-nombre">Asistentes de IA (MCP)</h4>
                         <p class="integracion-desc">
-                            Conecta Bitácora a Claude, Cursor o Copilot para
-                            preguntar por tus obras en lenguaje natural.
-                            Sólo consulta: no crea ni modifica nada.
+                            Conecta Bitácora a Claude, Cursor o Copilot.
                         </p>
                         <span class="integracion-meta">Requiere una clave de API</span>
                         <button class="integracion-btn" onclick="abrirModalMcp()">
@@ -1243,11 +1241,11 @@
         <!-- Lista de accesos -->
         <div id="pbi-lista-wrap">
             <div class="cfg-inner-divider"></div>
-            <div class="rep-bloque-titulo">Accesos existentes</div>
-            <div id="pbi-lista"></div>
-            <button class="btn-nuevo-campo" onclick="togglePbiForm(true)" style="margin-top:12px;">
+            <button class="btn-nuevo-campo" onclick="togglePbiForm(true)">
                 <i class="fas fa-plus"></i> Nuevo acceso
             </button>
+            <div class="rep-bloque-titulo" style="margin-top:16px;">Accesos existentes</div>
+            <div id="pbi-lista"></div>
         </div>
 
         <!-- Instrucciones de conexión -->
@@ -1416,11 +1414,13 @@
         <!-- Lista -->
         <div id="apik-lista-wrap">
             <div class="cfg-inner-divider"></div>
-            <div class="rep-bloque-titulo">Claves existentes</div>
-            <div id="apik-lista"></div>
-            <button class="btn-nuevo-campo" onclick="toggleFormClave(true)" style="margin-top:12px;">
-                <i class="fas fa-plus"></i> Nueva clave
+            <!-- El botón va arriba: la lista crece con el tiempo y abajo
+                 obliga a desplazarse cada vez más para crear una clave. -->
+            <button class="btn-nuevo-campo" onclick="toggleFormClave(true)">
+                <i class="fas fa-key"></i> Nueva clave
             </button>
+            <div class="rep-bloque-titulo" style="margin-top:16px;">Claves existentes</div>
+            <div id="apik-lista"></div>
         </div>
 
         <!-- Ayuda -->
@@ -1520,11 +1520,11 @@
         <!-- Lista -->
         <div id="whk-lista-wrap">
             <div class="cfg-inner-divider"></div>
-            <div class="rep-bloque-titulo">Suscripciones</div>
-            <div id="whk-lista"></div>
-            <button class="btn-nuevo-campo" onclick="toggleFormWebhook(true)" style="margin-top:12px;">
-                <i class="fas fa-plus"></i> Nueva suscripción
+            <button class="btn-nuevo-campo" onclick="toggleFormWebhook(true)">
+                <i class="fas fa-bolt"></i> Nueva suscripción
             </button>
+            <div class="rep-bloque-titulo" style="margin-top:16px;">Suscripciones</div>
+            <div id="whk-lista"></div>
         </div>
 
         <!-- Ayuda -->
