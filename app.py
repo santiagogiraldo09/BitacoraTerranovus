@@ -6879,6 +6879,24 @@ def add_project():
                         VALUES (%s, %s, %s)
                     """, (nuevo_id, fid, empresa_id))
 
+                # Los formularios nacen activos para todos los miembros.
+                # "Activo" se representa con la presencia de la fila, así
+                # que activar por defecto es sembrar el producto cruzado
+                # de formularios por miembros. Se lee de las tablas y no
+                # de las listas de Python para no tener dos verdades.
+                cursor.execute("""
+                    INSERT INTO proyecto_formularios_activos
+                        (proyecto_id, formulario_id, user_id, empresa_id)
+                    SELECT pf.proyecto_id, pf.formulario_id,
+                           pu.user_id, pf.empresa_id
+                    FROM proyecto_formularios pf
+                    JOIN proyecto_usuarios pu
+                      ON pu.id_proyecto = pf.proyecto_id
+                    WHERE pf.proyecto_id = %s
+                    ON CONFLICT (proyecto_id, formulario_id, user_id)
+                    DO NOTHING
+                """, (nuevo_id,))
+
             try:
                 from webhooks import lanzar_evento
                 lanzar_evento('proyecto.creado', empresa_id,
@@ -7010,6 +7028,22 @@ def edit_project(project_id):
                     project_id, empresa_id
                 ))
 
+                # Qué había antes de reemplazar. Hace falta para no
+                # resucitar lo que alguien apagó a propósito: como el
+                # estado es "fila presente o ausente", sin esto no hay
+                # forma de distinguir "nunca se activó" de "lo apagué".
+                cursor.execute("""
+                    SELECT formulario_id FROM proyecto_formularios
+                    WHERE proyecto_id = %s
+                """, (project_id,))
+                formularios_antes = [r[0] for r in cursor.fetchall()]
+
+                cursor.execute("""
+                    SELECT user_id FROM proyecto_usuarios
+                    WHERE id_proyecto = %s
+                """, (project_id,))
+                miembros_antes = [r[0] for r in cursor.fetchall()]
+
                 # Reemplazar miembros: borrar e insertar
                 cursor.execute("""
                     DELETE FROM proyecto_usuarios
@@ -7065,6 +7099,43 @@ def edit_project(project_id):
                         INSERT INTO proyecto_formularios (proyecto_id, formulario_id, empresa_id)
                         VALUES (%s, %s, %s)
                     """, (project_id, fid, empresa_id))
+                    
+                # Limpieza: si se quitó un formulario o un miembro, sus
+                # filas de activación quedan huérfanas. Sin esto, volver
+                # a agregar ese formulario lo mostraría activo por una
+                # decisión que alguien tomó hace meses.
+                cursor.execute("""
+                    DELETE FROM proyecto_formularios_activos pfa
+                    WHERE pfa.proyecto_id = %s
+                      AND (NOT EXISTS (
+                               SELECT 1 FROM proyecto_formularios pf
+                               WHERE pf.proyecto_id   = pfa.proyecto_id
+                                 AND pf.formulario_id = pfa.formulario_id)
+                           OR NOT EXISTS (
+                               SELECT 1 FROM proyecto_usuarios pu
+                               WHERE pu.id_proyecto = pfa.proyecto_id
+                                 AND pu.user_id     = pfa.user_id))
+                """, (project_id,))
+
+                # Activar SÓLO lo nuevo: un formulario recién agregado o
+                # un miembro recién agregado. Lo que ya existía conserva
+                # lo que cada quien decidió. Activar todo en cada edición
+                # haría que cambiarle la fecha al proyecto le devuelva a
+                # la gente formularios que apagó a propósito.
+                cursor.execute("""
+                    INSERT INTO proyecto_formularios_activos
+                        (proyecto_id, formulario_id, user_id, empresa_id)
+                    SELECT pf.proyecto_id, pf.formulario_id,
+                           pu.user_id, pf.empresa_id
+                    FROM proyecto_formularios pf
+                    JOIN proyecto_usuarios pu
+                      ON pu.id_proyecto = pf.proyecto_id
+                    WHERE pf.proyecto_id = %s
+                      AND (NOT (pf.formulario_id = ANY(%s::int[]))
+                           OR NOT (pu.user_id     = ANY(%s::int[])))
+                    ON CONFLICT (proyecto_id, formulario_id, user_id)
+                    DO NOTHING
+                """, (project_id, formularios_antes, miembros_antes))
 
             return jsonify({"status": "success", "message": "Proyecto actualizado"}), 200
 
