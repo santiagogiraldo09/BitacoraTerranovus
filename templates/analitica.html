@@ -38,14 +38,14 @@
                 <span>Proyectos</span>
             </a>
             {% if session.get('user_rol') == 'admin' %}
+            <a href="{{ url_for('analitica') }}" class="nav-item active">
+                <i class="fas fa-chart-bar"></i>
+                <span>Dashboard</span>
+            </a>
             <a href="{{ url_for('configuracion') }}" class="nav-item">
                 <i class="fas fa-cog"></i>
                 <span>Configuración</span>
-            </a>
-            <a href="{{ url_for('analitica') }}" class="nav-item active">
-                <i class="fas fa-chart-bar"></i>
-                <span>Analítica</span>
-            </a>
+            </a>   
             <a href="{{ url_for('plan') }}" class="nav-item">
                 <i class="fas fa-gauge-high"></i>
                 <span>Plan y Consumo</span>
@@ -126,14 +126,17 @@
         <span>Proyectos</span>
     </a>
     {% if session.get('user_rol') == 'admin' %}
-    <a href="{{ url_for('configuracion') }}" class="bottom-nav-item">
-        <i class="fas fa-cog"></i>
-        <span>Configuración</span>
-    </a>
+
     <a href="{{ url_for('analitica') }}" class="bottom-nav-item active">
         <i class="fas fa-chart-bar"></i>
         <span>Analítica</span>
     </a>
+    
+    <a href="{{ url_for('configuracion') }}" class="bottom-nav-item">
+        <i class="fas fa-cog"></i>
+        <span>Configuración</span>
+    </a>
+    
     <a href="{{ url_for('plan') }}" class="bottom-nav-item">
         <i class="fas fa-gauge-high"></i>
         <span>Plan</span>
