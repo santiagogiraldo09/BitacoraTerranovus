@@ -788,6 +788,24 @@
                             <i class="fas fa-bolt"></i> Gestionar webhooks
                         </button>
                     </div>
+                    <div class="integracion-card">
+                        <div class="integracion-head">
+                            <div class="integracion-logo">
+                                <i class="fas fa-robot"></i>
+                            </div>
+                            <span class="integracion-badge activa">Disponible</span>
+                        </div>
+                        <h4 class="integracion-nombre">Asistentes de IA (MCP)</h4>
+                        <p class="integracion-desc">
+                            Conecta Bitácora a Claude, Cursor o Copilot para
+                            preguntar por tus obras en lenguaje natural.
+                            Sólo consulta: no crea ni modifica nada.
+                        </p>
+                        <span class="integracion-meta">Requiere una clave de API</span>
+                        <button class="integracion-btn" onclick="abrirModalMcp()">
+                            <i class="fas fa-plug"></i> Cómo conectar
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1531,6 +1549,80 @@
                 proceso es lento, acusa primero y procesa después.
             </p>
         </details>
+    </div>
+</div>
+
+<!-- MODAL: CONECTAR UN ASISTENTE DE IA (MCP) -->
+<div class="invite-overlay" id="modal-mcp">
+    <div class="invite-modal">
+        <div class="invite-header">
+            <h3><i class="fas fa-robot"></i> Conectar un asistente de IA</h3>
+            <button class="invite-close" onclick="cerrarModalMcp()">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        <p class="invite-subtitle">
+            Tu asistente podrá consultar proyectos, formularios y resúmenes
+            de lo registrado en campo. No puede crear ni modificar nada.
+        </p>
+
+        <div class="cfg-inner-divider"></div>
+        <div class="rep-bloque-titulo">1. Copia esta dirección</div>
+
+        <div class="pbi-token-caja">
+            <code id="mcp-url"></code>
+            <button class="pbi-btn-copiar" onclick="copiarUrlMcp()" title="Copiar">
+                <i class="fas fa-copy"></i>
+            </button>
+        </div>
+
+        <div class="cfg-inner-divider"></div>
+        <div class="rep-bloque-titulo">2. Consigue una clave de API</div>
+
+        <p class="rep-hint" style="margin-bottom:10px;">
+            La clave decide qué ve el asistente. Para consultar necesita los
+            permisos de <strong>proyectos</strong>, <strong>formularios</strong>
+            y <strong>registros</strong>. Si la acotas a ciertos proyectos,
+            el asistente sólo verá esos.
+        </p>
+        <button class="btn-nuevo-campo" onclick="cerrarModalMcp(); abrirModalClaves();">
+            <i class="fas fa-key"></i> Ir a Claves de API
+        </button>
+
+        <div class="cfg-inner-divider"></div>
+        <div class="rep-bloque-titulo">3. Agrégalo en tu asistente</div>
+
+        <details class="pbi-ayuda" open>
+            <summary><i class="fas fa-comment"></i> Claude</summary>
+            <ol class="pbi-pasos">
+                <li>Entra a <strong>Configuración → Conectores</strong> y elige
+                    <strong>Agregar conector personalizado</strong>.</li>
+                <li>Pega la dirección del paso 1 y continúa.</li>
+                <li>En método de inicio de sesión elige <strong>API key</strong>.</li>
+                <li>Agrega la cabecera <code>Authorization</code> con el valor
+                    <code>Bearer &lt;tu-clave&gt;</code> — con la palabra
+                    <em>Bearer</em>, un espacio, y después la clave.</li>
+                <li>Abre un chat y pregunta algo como
+                    <em>«¿qué obras tenemos?»</em>.</li>
+            </ol>
+        </details>
+
+        <details class="pbi-ayuda">
+            <summary><i class="fas fa-code"></i> Cursor</summary>
+            <ol class="pbi-pasos">
+                <li>Abre <code>mcp.json</code> desde
+                    <strong>Settings → MCP</strong>.</li>
+                <li>Agrega este bloque, reemplazando la clave:</li>
+            </ol>
+            <pre class="pbi-url" id="mcp-json" style="white-space:pre-wrap;"></pre>
+        </details>
+
+        <div class="cfg-inner-divider"></div>
+        <p class="rep-hint">
+            Lo que preguntes y lo que Bitácora responda pasa por el proveedor
+            del asistente. Revoca la clave desde Claves de API para cortar el
+            acceso de inmediato.
+        </p>
     </div>
 </div>
 
@@ -5293,6 +5385,50 @@
         if (e.target === this) cerrarModalWebhooks();
     });
 
+    // ══════════════════════════════════════════════════════════════
+    //  CONECTAR UN ASISTENTE DE IA (MCP)
+    // ══════════════════════════════════════════════════════════════
+
+    function abrirModalMcp() {
+        // La URL se arma con el origen real y no se escribe a mano: así
+        // el usuario copia la dirección correcta esté donde esté
+        // desplegada la aplicación.
+        const url = `${window.location.origin}/mcp`;
+
+        document.getElementById('mcp-url').textContent = url;
+        document.getElementById('mcp-json').textContent =
+`{
+  "mcpServers": {
+    "bitacora": {
+      "type": "http",
+      "url": "${url}",
+      "headers": { "Authorization": "Bearer TU_CLAVE" }
+    }
+  }
+}`;
+
+        document.getElementById('modal-mcp').classList.add('active');
+    }
+
+    function cerrarModalMcp() {
+        document.getElementById('modal-mcp').classList.remove('active');
+    }
+
+    function copiarUrlMcp() {
+        const texto = document.getElementById('mcp-url').textContent;
+        if (!texto) return;
+        const exito = () => mostrarToast('📋 Dirección copiada');
+        if (navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(texto).then(exito)
+                .catch(() => copiarRespaldo(texto, exito));
+        } else {
+            copiarRespaldo(texto, exito);
+        }
+    }
+
+    document.getElementById('modal-mcp')?.addEventListener('click', function(e) {
+        if (e.target === this) cerrarModalMcp();
+    });
     
 
 </script>
