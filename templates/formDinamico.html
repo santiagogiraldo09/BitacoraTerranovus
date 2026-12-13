@@ -142,8 +142,7 @@
 </head>
 {% macro campo_input(campo, valor, uid, gid, rep) %}
             {% set extra %}{% if gid %} data-gid="{{ gid }}" data-rep="{{ rep }}"{% endif %}{% endset %}
-            <div class="field-group form-group">
-                {% if campo.visible_si %}data-visible-si='{{ campo.visible_si | tojson }}'{% endif %}>
+            <div class="field-group form-group" {% if campo.visible_si %}data-visible-si='{{ campo.visible_si | tojson }}'{% endif %}>
                 <label class="field-label">
                     {{ campo.nombre }}{% if campo.requerido %} *{% endif %}
                 </label>
