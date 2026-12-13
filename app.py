@@ -5611,6 +5611,60 @@ def actualizar_respuesta_formulario(registro_id):
         print(f"Error al actualizar respuesta: {e}")
         return jsonify({'error': str(e)}), 500
 
+
+# ── Lógica condicional ───────────────────────────────────────────
+# La condición vive en formularios.campos, junto a 'requerido', y no
+# en campos_globales: un campo global es compartido, y la misma
+# «Observaciones» puede ser condicional en un formulario y obligatoria
+# siempre en otro.
+
+OPERADORES_CONDICION = {'es', 'no_es', 'es_alguno_de', 'tiene_valor'}
+
+
+def validar_condiciones(campos):
+    """Revisa las condiciones de un formulario. Devuelve lista de errores.
+
+    La regla central es que sólo se puede depender de un campo ANTERIOR.
+    Con eso los ciclos desaparecen sin tener que detectarlos, y además
+    es lo que el usuario espera de un flujo guiado.
+    """
+    errores = []
+    vistos  = []          # ids de campo ya recorridos, en orden
+
+    for item in campos or []:
+        if not isinstance(item, dict):
+            continue
+
+        cond = item.get('visible_si')
+        etiqueta = (item.get('nombre') if item.get('tipo') == 'grupo'
+                    else f'campo {item.get("id")}')
+
+        if cond is not None:
+            if not isinstance(cond, dict):
+                errores.append(f'La condición de «{etiqueta}» está mal formada.')
+            else:
+                operador = cond.get('operador')
+                if operador not in OPERADORES_CONDICION:
+                    errores.append(f'«{etiqueta}»: el operador «{operador}» '
+                                   f'no existe.')
+                try:
+                    referencia = int(cond.get('campo'))
+                except (TypeError, ValueError):
+                    referencia = None
+
+                if referencia is None:
+                    errores.append(f'«{etiqueta}»: la condición no apunta a '
+                                   f'ningún campo.')
+                elif referencia not in vistos:
+                    errores.append(f'«{etiqueta}»: sólo puede depender de un '
+                                   f'campo que esté antes en el formulario.')
+
+        # Los grupos y los cierres no son campos referenciables.
+        if item.get('tipo') not in ('grupo', 'fin_grupo') and 'id' in item:
+            vistos.append(item['id'])
+
+    return errores
+
 # Crear formulario
 @app.route('/api/formularios', methods=['POST'])
 def crear_formulario():
@@ -5624,6 +5678,10 @@ def crear_formulario():
 
         if not nombre:
             return jsonify({'error': 'El nombre es obligatorio'}), 400
+
+        errores = validar_condiciones(campos)
+        if errores:
+            return jsonify({'error': ' '.join(errores)}), 400
 
         with db_connection() as (conn, cursor):
             cursor.execute("""
@@ -5653,6 +5711,10 @@ def actualizar_formulario(form_id):
 
         if not nombre:
             return jsonify({'error': 'El nombre es obligatorio'}), 400
+
+        errores = validar_condiciones(campos)
+        if errores:
+            return jsonify({'error': ' '.join(errores)}), 400
 
         with db_connection() as (conn, cursor):
             cursor.execute("""
@@ -7099,7 +7161,7 @@ def edit_project(project_id):
                         INSERT INTO proyecto_formularios (proyecto_id, formulario_id, empresa_id)
                         VALUES (%s, %s, %s)
                     """, (project_id, fid, empresa_id))
-                    
+
                 # Limpieza: si se quitó un formulario o un miembro, sus
                 # filas de activación quedan huérfanas. Sin esto, volver
                 # a agregar ese formulario lo mostraría activo por una

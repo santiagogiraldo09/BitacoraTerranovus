@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Configuración — Bitácora IAC</title>
     <link rel="icon" href="{{ url_for('static', filename='logo_nuevo.png') }}" type="image/x-icon">
-    <link rel="stylesheet" href="{{ url_for('static', filename='configuracion.css') }}?v=8">
+    <link rel="stylesheet" href="{{ url_for('static', filename='configuracion.css') }}?v=9">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Sora:wght@600;700&display=swap" rel="stylesheet">
@@ -1549,6 +1549,55 @@
                 proceso es lento, acusa primero y procesa después.
             </p>
         </details>
+    </div>
+</div>
+
+<!-- MODAL: CONDICIÓN DE VISIBILIDAD -->
+<div class="invite-overlay" id="modal-condicion">
+    <div class="invite-modal" style="max-width:420px;">
+        <div class="invite-header">
+            <h3><i class="fas fa-code-branch"></i> Mostrar solo si…</h3>
+            <button class="invite-close" onclick="cerrarCondicion()">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        <p class="invite-subtitle" id="cond-sujeto"></p>
+
+        <div class="invite-field">
+            <label>Campo</label>
+            <select id="cond-campo" onchange="onCondCampoChange()">
+                <option value="">Selecciona un campo…</option>
+            </select>
+            <span class="rep-hint">
+                Solo aparecen los campos que van antes de este.
+            </span>
+        </div>
+
+        <div class="invite-field">
+            <label>Condición</label>
+            <select id="cond-operador" onchange="onCondOperadorChange()">
+                <option value="es">es igual a</option>
+                <option value="no_es">no es igual a</option>
+                <option value="tiene_valor">tiene cualquier valor</option>
+            </select>
+        </div>
+
+        <div class="invite-field" id="cond-valor-wrap">
+            <label>Valor</label>
+            <select id="cond-valor-sel" style="display:none;"></select>
+            <input type="text" id="cond-valor-txt" placeholder="Valor exacto">
+        </div>
+
+        <p class="invite-feedback" id="cond-feedback"></p>
+
+        <div class="pbi-form-acciones">
+            <button class="tb-btn-sec pbi-btn-cancelar" onclick="quitarCondicion()">
+                Quitar condición
+            </button>
+            <button class="send-invite-btn" onclick="guardarCondicion()">
+                <i class="fas fa-save"></i> Guardar
+            </button>
+        </div>
     </div>
 </div>
 
@@ -3156,16 +3205,18 @@
                     builderCamposForm = form.campos.map(item => {
                         if (item && item.tipo === 'grupo') {
                             return {
-                                __grupo:   true,
-                                gid:       item.gid || nuevoGid(),
-                                nombre:    item.nombre || 'Grupo',
-                                repetible: item.repetible || false
+                                __grupo:    true,
+                                gid:        item.gid || nuevoGid(),
+                                nombre:     item.nombre || 'Grupo',
+                                repetible:  item.repetible || false,
+                                visible_si: item.visible_si || null
                             };
                         }
                         const id       = typeof item === 'object' ? item.id : item;
                         const requerido = typeof item === 'object' ? (item.requerido || false) : false;
+                        const condicion = typeof item === 'object' ? (item.visible_si || null) : null;
                         const campo    = builderCamposGlobales.find(c => c.id === id);
-                        return campo ? { ...campo, requerido } : null;
+                        return campo ? { ...campo, requerido, visible_si: condicion } : null;
                     }).filter(Boolean);
                 }
             } catch {}
@@ -3309,7 +3360,8 @@
             __grupo: true,
             gid: nuevoGid(),
             nombre: (original.nombre || 'Grupo') + ' (copia)',
-            repetible: original.repetible || false
+            repetible: original.repetible || false,
+            visible_si: original.visible_si || null
         });
         renderCanvas();
         enfocarUltimoGrupo(idx + 1);
@@ -3363,6 +3415,26 @@
                     e.preventDefault();
                     div.classList.remove('drag-over-campo');
                     if (dragSrcIndex === null || dragSrcIndex === idx) return;
+
+                    // ↓↓↓ NUEVO ↓↓↓
+                    // Con condiciones el orden deja de ser cosmético: mover
+                    // un campo delante de aquel del que depende rompe la
+                    // regla. Se impide al arrastrar y no al guardar, que es
+                    // cuando el usuario ya olvidó lo que hizo.
+                    const simulado = builderCamposForm.slice();
+                    simulado.splice(idx, 0, simulado.splice(dragSrcIndex, 1)[0]);
+                    const roto = simulado.findIndex((c, i) =>
+                        c.visible_si &&
+                        !simulado.slice(0, i).some(p => !p.__grupo && !p.__finGrupo
+                                                        && p.id === c.visible_si.campo));
+                    if (roto !== -1) {
+                        mostrarToast('⚠️ Ese orden dejaría una condición apuntando '
+                                   + 'a un campo posterior', true);
+                        dragSrcIndex = null;
+                        return;
+                    }
+                    // ↑↑↑ NUEVO ↑↑↑
+
                     const moved = builderCamposForm.splice(dragSrcIndex, 1)[0];
                     builderCamposForm.splice(idx, 0, moved);
                     dragSrcIndex = null;
@@ -3388,7 +3460,14 @@
 
             if (campo.__grupo) {
                 enGrupo = true;
-                div.className = 'canvas-grupo' + ((campo.nombre || '').trim() ? '' : ' sin-nombre');
+
+                // ↓↓↓ NUEVO: condición del grupo ↓↓↓
+                const condG = campo.visible_si || null;
+
+                div.className = 'canvas-grupo'
+                    + ((campo.nombre || '').trim() ? '' : ' sin-nombre')
+                    + (condG ? ' con-condicion' : '');
+
                 div.innerHTML = `
                     <i class="fas fa-grip-vertical canvas-campo-handle"></i>
                     <i class="fas fa-pen"></i>
@@ -3398,6 +3477,11 @@
                         title="Clic para renombrar este grupo"
                         oninput="renombrarGrupo(${idx}, this.value)">
                     <div class="canvas-campo-actions">
+                        <button class="icon-btn ${condG ? 'active-required' : ''}"
+                                onclick="abrirCondicion(${idx})"
+                                title="${condG ? 'Editar la condición' : 'Mostrar solo si…'}">
+                            <i class="fas fa-code-branch"></i>
+                        </button>
                         <button class="icon-btn" onclick="duplicarGrupo(${idx})" title="Duplicar grupo">
                             <i class="fas fa-copy"></i>
                         </button>
@@ -3412,7 +3496,11 @@
                         <button class="icon-btn danger" onclick="quitarCampoForm(${idx})" title="Quitar grupo">
                             <i class="fas fa-times"></i>
                         </button>
-                    </div>`;
+                    </div>
+                    ${condG ? `<span class="canvas-grupo-cond">
+                                   <i class="fas fa-code-branch"></i> ${escHtml(textoCondicion(condG))}
+                               </span>` : ''}`;
+
                 registrarDrag();
                 canvas.appendChild(div);
                 return;
@@ -3423,13 +3511,24 @@
             const preview   = previsualizarCampo(campo);
             const requerido = campo.requerido || false;
 
+            const cond = campo.visible_si || null;
+            if (cond) div.classList.add('con-condicion');
+
             div.innerHTML = `
                 <i class="fas fa-grip-vertical canvas-campo-handle"></i>
                 <div class="canvas-campo-info">
                     <span class="canvas-campo-nombre">${campo.nombre}${requerido ? ' *' : ''}</span>
                     <span class="canvas-campo-preview">${preview}</span>
+                    ${cond ? `<span class="canvas-campo-cond">
+                                  <i class="fas fa-code-branch"></i> ${escHtml(textoCondicion(cond))}
+                              </span>` : ''}
                 </div>
                 <div class="canvas-campo-actions">
+                    <button class="icon-btn ${cond ? 'active-required' : ''}"
+                            onclick="abrirCondicion(${idx})"
+                            title="${cond ? 'Editar la condición' : 'Mostrar solo si…'}">
+                        <i class="fas fa-code-branch"></i>
+                    </button>
                     <button class="icon-btn ${requerido ? 'active-required' : ''}"
                             onclick="toggleRequerido(${idx})"
                             title="${requerido ? 'Obligatorio (clic para quitar)' : 'Marcar como obligatorio'}">
@@ -3520,6 +3619,21 @@
     }
 
     function quitarCampoForm(idx) {
+        // Si otro campo depende de este, su condición quedaría apuntando
+        // a nada. Avisar aquí es mucho más barato que descubrirlo cuando
+        // el formulario ya está en campo.
+        const quitado = builderCamposForm[idx];
+        if (quitado && !quitado.__grupo && !quitado.__finGrupo) {
+            const dependientes = builderCamposForm.filter(
+                c => c.visible_si && c.visible_si.campo === quitado.id);
+            if (dependientes.length) {
+                const nombres = dependientes
+                    .map(c => c.__grupo ? `grupo «${c.nombre}»` : c.nombre)
+                    .join(', ');
+                mostrarToast(`⚠️ No se puede quitar: ${nombres} depende de este campo`, true);
+                return;
+            }
+        }
         builderCamposForm.splice(idx, 1);
         renderCanvas();
     }
@@ -3547,17 +3661,23 @@
         const payload = {
             nombre,
             descripcion,
-            campos: builderCamposForm.map(c =>
-                c.__finGrupo
-                    ? { tipo: 'fin_grupo' }
-                    : c.__grupo
-                        ? {
-                            tipo:      'grupo',
-                            gid:       c.gid || nuevoGid(),
-                            nombre:    (c.nombre || '').trim() || 'Grupo',
-                            repetible: c.repetible || false
-                        }
-                        : { id: c.id, requerido: c.requerido || false })
+            // La condición sólo se incluye si existe: así los formularios
+            // sin lógica siguen guardándose exactamente igual que antes.
+            campos: builderCamposForm.map(c => {
+                if (c.__finGrupo) return { tipo: 'fin_grupo' };
+
+                const base = c.__grupo
+                    ? {
+                        tipo:      'grupo',
+                        gid:       c.gid || nuevoGid(),
+                        nombre:    (c.nombre || '').trim() || 'Grupo',
+                        repetible: c.repetible || false
+                      }
+                    : { id: c.id, requerido: c.requerido || false };
+
+                if (c.visible_si) base.visible_si = c.visible_si;
+                return base;
+            })
         };
 
         try {
@@ -5428,6 +5548,147 @@
 
     document.getElementById('modal-mcp')?.addEventListener('click', function(e) {
         if (e.target === this) cerrarModalMcp();
+    });
+
+    // ══════════════════════════════════════════════════════════════
+    //  LÓGICA CONDICIONAL — constructor
+    // ══════════════════════════════════════════════════════════════
+
+    let condicionIdx = null;   // índice en builderCamposForm que se edita
+
+    const OPERADOR_TEXTO = {
+        es: '=', no_es: '≠', tiene_valor: 'tiene valor'
+    };
+
+    /** Opciones legibles de un campo, respetando si muestra código o causa. */
+    function opcionesDeCampo(campo) {
+        if (campo.tipo === 'booleano') return ['true', 'false'];
+        const mostrar = (campo.configuracion || {}).mostrar_como || 'izquierda';
+        return (campo.opciones || []).map(o =>
+            (o && typeof o === 'object')
+                ? (mostrar === 'izquierda' ? o.izquierda : o.derecha)
+                : o
+        ).filter(v => v !== undefined && v !== null && String(v).trim() !== '');
+    }
+
+    /** Campos que están ANTES del índice dado. Los grupos no son referenciables. */
+    function camposAnteriores(idx) {
+        return builderCamposForm
+            .slice(0, idx)
+            .filter(c => !c.__grupo && !c.__finGrupo);
+    }
+
+    function textoCondicion(cond) {
+        const campo = builderCamposGlobales.find(c => c.id === cond.campo);
+        const nombre = campo ? campo.nombre : `campo ${cond.campo}`;
+        if (cond.operador === 'tiene_valor') return `si ${nombre} tiene valor`;
+        const valor = cond.valor === 'true' ? 'Sí'
+                    : cond.valor === 'false' ? 'No' : cond.valor;
+        return `si ${nombre} ${OPERADOR_TEXTO[cond.operador] || '='} ${valor}`;
+    }
+
+    function abrirCondicion(idx) {
+        condicionIdx = idx;
+        const item = builderCamposForm[idx];
+
+        const previos = camposAnteriores(idx);
+        if (!previos.length) {
+            mostrarToast('⚠️ No hay ningún campo antes de este del cual depender', true);
+            return;
+        }
+
+        document.getElementById('cond-sujeto').textContent =
+            item.__grupo
+                ? `El grupo «${item.nombre || 'sin nombre'}» aparecerá solo si…`
+                : `«${item.nombre}» aparecerá solo si…`;
+
+        const sel = document.getElementById('cond-campo');
+        sel.innerHTML = '<option value="">Selecciona un campo…</option>';
+        previos.forEach(c => sel.appendChild(new Option(c.nombre, c.id)));
+
+        const cond = item.visible_si || null;
+        sel.value = cond ? cond.campo : '';
+        document.getElementById('cond-operador').value = cond ? cond.operador : 'es';
+        document.getElementById('cond-feedback').textContent = '';
+
+        onCondCampoChange();
+        if (cond && cond.valor !== undefined) {
+            const selV = document.getElementById('cond-valor-sel');
+            const txtV = document.getElementById('cond-valor-txt');
+            if (selV.style.display !== 'none') selV.value = cond.valor;
+            else txtV.value = cond.valor;
+        }
+        onCondOperadorChange();
+
+        document.getElementById('modal-condicion').classList.add('active');
+    }
+
+    /** El valor se escoge de una lista cuando el campo padre la tiene. */
+    function onCondCampoChange() {
+        const id    = parseInt(document.getElementById('cond-campo').value);
+        const campo = builderCamposGlobales.find(c => c.id === id);
+        const selV  = document.getElementById('cond-valor-sel');
+        const txtV  = document.getElementById('cond-valor-txt');
+
+        const opciones = campo ? opcionesDeCampo(campo) : [];
+
+        if (opciones.length) {
+            selV.innerHTML = '';
+            opciones.forEach(v => selV.appendChild(
+                new Option(v === 'true' ? 'Sí' : v === 'false' ? 'No' : v, v)));
+            selV.style.display = '';
+            txtV.style.display = 'none';
+        } else {
+            selV.style.display = 'none';
+            txtV.style.display = '';
+        }
+    }
+
+    function onCondOperadorChange() {
+        const operador = document.getElementById('cond-operador').value;
+        document.getElementById('cond-valor-wrap').style.display =
+            operador === 'tiene_valor' ? 'none' : '';
+    }
+
+    function guardarCondicion() {
+        const fb       = document.getElementById('cond-feedback');
+        const campoId  = parseInt(document.getElementById('cond-campo').value);
+        const operador = document.getElementById('cond-operador').value;
+
+        fb.className = 'invite-feedback error';
+        if (!campoId) { fb.textContent = 'Elige el campo del que depende.'; return; }
+
+        const cond = { campo: campoId, operador };
+
+        if (operador !== 'tiene_valor') {
+            const selV = document.getElementById('cond-valor-sel');
+            const txtV = document.getElementById('cond-valor-txt');
+            const valor = (selV.style.display !== 'none' ? selV.value : txtV.value).trim();
+            if (!valor) { fb.textContent = 'Indica el valor.'; return; }
+            cond.valor = valor;
+        }
+
+        builderCamposForm[condicionIdx].visible_si = cond;
+        cerrarCondicion();
+        renderCanvas();
+        mostrarToast('✅ Condición aplicada');
+    }
+
+    function quitarCondicion() {
+        if (condicionIdx === null) return;
+        builderCamposForm[condicionIdx].visible_si = null;
+        cerrarCondicion();
+        renderCanvas();
+        mostrarToast('Condición quitada');
+    }
+
+    function cerrarCondicion() {
+        document.getElementById('modal-condicion').classList.remove('active');
+        condicionIdx = null;
+    }
+
+    document.getElementById('modal-condicion')?.addEventListener('click', function(e) {
+        if (e.target === this) cerrarCondicion();
     });
     
 

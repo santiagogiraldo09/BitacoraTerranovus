@@ -2370,3 +2370,39 @@ button { font-family: inherit; cursor: pointer; }
 .whk-entrega.ok span:nth-child(4)    { color: #16a34a; font-weight: 600; }
 .whk-entrega.falla span:nth-child(4) { color: #dc2626; font-weight: 600; }
 .whk-error              { flex-basis: 100%; color: #dc2626; }
+
+/* ── Lógica condicional en el constructor ── */
+.canvas-campo.con-condicion {
+    border-left: 3px solid #8b5cf6;
+    margin-left: 10px;
+}
+
+.canvas-campo-cond {
+    display: block;
+    margin-top: 3px;
+    font-size: 11px;
+    color: #8b5cf6;
+    font-weight: 600;
+}
+
+.canvas-campo-cond i {
+    font-size: 10px;
+    margin-right: 3px;
+}
+
+.canvas-grupo.con-condicion {
+    flex-wrap: wrap;
+}
+
+.canvas-grupo-cond {
+    flex-basis: 100%;
+    margin-top: 4px;
+    font-size: 11px;
+    color: #8b5cf6;
+    font-weight: 600;
+}
+
+.canvas-grupo-cond i {
+    font-size: 10px;
+    margin-right: 3px;
+}
