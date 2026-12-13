@@ -143,6 +143,7 @@
 {% macro campo_input(campo, valor, uid, gid, rep) %}
             {% set extra %}{% if gid %} data-gid="{{ gid }}" data-rep="{{ rep }}"{% endif %}{% endset %}
             <div class="field-group form-group">
+                {% if campo.visible_si %}data-visible-si='{{ campo.visible_si | tojson }}'{% endif %}>
                 <label class="field-label">
                     {{ campo.nombre }}{% if campo.requerido %} *{% endif %}
                 </label>
@@ -391,7 +392,8 @@
 
             {% for sec in secciones %}
             {% if sec.tipo == 'grupo' %}
-            <div class="grupo-rep" data-gid="{{ sec.gid }}" data-nombre="{{ sec.nombre }}">
+            <div class="grupo-rep" data-gid="{{ sec.gid }}" data-nombre="{{ sec.nombre }}"
+                {% if sec.visible_si %}data-visible-si='{{ sec.visible_si | tojson }}'{% endif %}>
                 {% for rep in sec.repeticiones %}
                 {% set ridx = loop.index0 %}
                 <div class="rep-bloque" data-gid="{{ sec.gid }}" data-rep="{{ ridx }}">
@@ -1537,6 +1539,8 @@
                 input.value = valor;
             }
         });
+        // La voz puede haber llenado el campo padre de una rama.
+        aplicarCondiciones();
     }
 
     // ── Mostrar badges de estado de cada campo ──
@@ -1589,6 +1593,7 @@
                 input.value = '';
             }
         });
+        aplicarCondiciones();
     }
 
     // ── Grupos repetibles ──────────────────────────────────────
@@ -1693,8 +1698,8 @@
         document.getElementById('voice-badges').innerHTML = '';
         document.getElementById('voice-question').style.display = 'none';
 
-        // 5. Reaplicar la visibilidad de Mantecas (por si el select se limpió)
-        if (typeof actualizarVisibilidadMantecas === 'function') actualizarVisibilidadMantecas();
+        // 5. Reaplicar las condiciones: al limpiar, las ramas se cierran
+        aplicarCondiciones();
 
         // 6. Foco en el primer campo para seguir registrando de una vez
         document.querySelector('.campo-respuesta')?.focus();
@@ -1758,6 +1763,7 @@
         cont.insertBefore(nuevo, cont.querySelector('.btn-rep-agregar'));
         cargarSeleccionesDinamicas(nuevo);   // no-op si el clon ya venía lleno
         renumerarGrupo(gid);
+        aplicarCondiciones();
         if (silencioso) return;
         nuevo.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         nuevo.querySelector('.campo-respuesta')?.focus();
@@ -1778,7 +1784,92 @@
         }
         bloque.remove();
         renumerarGrupo(gid);
+        aplicarCondiciones();
     }
+
+    // ══════════════════════════════════════════════════════════════
+    //  LÓGICA CONDICIONAL
+    //
+    //  Un campo oculto no existe: no se valida, no se guarda y no se
+    //  muestra en gris. Se marca con data-oculto en vez de confiar
+    //  solo en el display, para que el guardado no dependa de cómo
+    //  esté pintada la página.
+    // ══════════════════════════════════════════════════════════════
+
+    function leerCondicion(el) {
+        const crudo = el.dataset.visibleSi;
+        if (!crudo) return null;
+        try { return JSON.parse(crudo); } catch { return null; }
+    }
+
+    /**
+     * Valor actual del campo del que se depende.
+     *
+     * Dentro de un grupo repetible se busca PRIMERO en el mismo bloque:
+     * si el paro 2 es eléctrico y el 3 mecánico, cada bloque muestra lo
+     * suyo. Si el campo padre no está en el bloque, es uno suelto y se
+     * busca en la página.
+     */
+    function valorDelPadre(campoId, elemento) {
+        const bloque = elemento.closest('.rep-bloque');
+        let input = bloque
+            ? bloque.querySelector(`.campo-respuesta[data-campo-id="${campoId}"]`)
+            : null;
+        if (!input) {
+            input = document.querySelector(
+                `.campo-respuesta[data-campo-id="${campoId}"]:not([data-gid])`);
+        }
+        return input ? valorDe(input) : null;
+    }
+
+    function cumpleCondicion(cond, elemento) {
+        if (!cond) return true;
+        const actual = valorDelPadre(cond.campo, elemento);
+
+        switch (cond.operador) {
+            case 'tiene_valor':
+                return tieneValor(actual);
+            case 'no_es':
+                return String(actual) !== String(cond.valor);
+            case 'es_alguno_de':
+                return (cond.valor || []).map(String).includes(String(actual));
+            case 'es':
+            default:
+                return String(actual) === String(cond.valor);
+        }
+    }
+
+    function aplicarCondiciones() {
+        // Grupos completos
+        document.querySelectorAll('.grupo-rep[data-visible-si]').forEach(cont => {
+            const visible = cumpleCondicion(leerCondicion(cont), cont);
+            cont.style.display   = visible ? '' : 'none';
+            cont.dataset.oculto  = visible ? '0' : '1';
+        });
+
+        // Campos sueltos y de grupo
+        document.querySelectorAll('.field-group[data-visible-si]').forEach(fg => {
+            const visible = cumpleCondicion(leerCondicion(fg), fg);
+            fg.style.display   = visible ? '' : 'none';
+            fg.dataset.oculto  = visible ? '0' : '1';
+        });
+    }
+
+    function estaOculto(input) {
+        if (input.closest('.field-group')?.dataset.oculto === '1') return true;
+        if (input.closest('.grupo-rep')?.dataset.oculto  === '1') return true;
+        return false;
+    }
+
+    // Cualquier cambio del usuario puede abrir o cerrar una rama.
+    document.addEventListener('change', e => {
+        if (e.target.classList?.contains('campo-respuesta')) aplicarCondiciones();
+    });
+    document.addEventListener('input', e => {
+        if (e.target.classList?.contains('campo-respuesta')) aplicarCondiciones();
+    });
+
+    document.addEventListener('DOMContentLoaded', aplicarCondiciones);
 
     // ── Guardar respuesta ──
     async function guardarRespuesta() {
@@ -1799,6 +1890,7 @@
 
         // 1. Campos que no están en un grupo → van en la raíz
         document.querySelectorAll('.campo-respuesta:not([data-gid])').forEach(input => {
+            if (estaOculto(input)) return;
             const valor = valorDe(input);
             respuestas[input.dataset.campoId] = valor;
             // Guardar código asociado si es un select con código
@@ -1813,11 +1905,13 @@
 
         // 2. Grupos → bloque por bloque, los vacíos se descartan
         document.querySelectorAll('.grupo-rep').forEach(cont => {
+            if (cont.dataset.oculto === '1') return;   // ← NUEVO: grupo en rama no tomada
             const lista = [];
             cont.querySelectorAll('.rep-bloque').forEach(bloque => {
                 const inputs = bloque.querySelectorAll('.campo-respuesta');
                 const rep    = {};
                 inputs.forEach(input => {
+                    if (estaOculto(input)) return;     // ← NUEVO
                     rep[input.dataset.campoId] = valorDe(input);
 
                     // Guardar código asociado si es un select con código
@@ -1831,6 +1925,7 @@
 
                 if (!esEdicion) {
                     inputs.forEach(input => {
+                        if (estaOculto(input)) return;             // ← NUEVO
                         if (esRequerido(input) && !tieneValor(valorDe(input))) {
                             faltantes.push(etiquetaDe(input));
                         }

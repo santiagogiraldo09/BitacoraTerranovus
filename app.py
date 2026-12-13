@@ -5333,17 +5333,20 @@ def formulario_dinamico():
                     continue
                 if es_grupo(item):
                     campos.append({
-                        'tipo':      'grupo',
-                        'gid':       item.get('gid') or '',
-                        'nombre':    item.get('nombre', 'Grupo'),
-                        'repetible': item.get('repetible', False)
+                        'tipo':       'grupo',
+                        'gid':        item.get('gid') or '',
+                        'nombre':     item.get('nombre', 'Grupo'),
+                        'repetible':  item.get('repetible', False),
+                        'visible_si': item.get('visible_si')      # ← NUEVO
                     })
                     continue
                 cid       = item['id'] if isinstance(item, dict) else item
                 requerido = item.get('requerido', False) if isinstance(item, dict) else False
+                condicion = item.get('visible_si') if isinstance(item, dict) else None   # ← NUEVO
                 if cid in campos_db:
                     campo = campos_db[cid].copy()
-                    campo['requerido'] = requerido
+                    campo['requerido']  = requerido
+                    campo['visible_si'] = condicion
                     # Pre-cargar valor si es edición
                     if registro:
                         campo['valor'] = (
@@ -5396,11 +5399,12 @@ def formulario_dinamico():
                     continue
                 if c.get('tipo') == 'grupo':
                     actual = {
-                        'tipo':      'grupo',
-                        'gid':       c['gid'],
-                        'nombre':    c['nombre'],
-                        'repetible': c['repetible'],
-                        'campos':    []
+                        'tipo':       'grupo',
+                        'gid':        c['gid'],
+                        'nombre':     c['nombre'],
+                        'repetible':  c['repetible'],
+                        'visible_si': c.get('visible_si'),         
+                        'campos':     []
                     }
                     secciones.append(actual)
                 else:
